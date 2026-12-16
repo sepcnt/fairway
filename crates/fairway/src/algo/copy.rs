@@ -135,13 +135,16 @@ macro_rules! elements {
                         }
                         run_blocks(s, input, output, predicate)
                     },
-                    portable => elements!(@portable s, input, output, predicate, $ty, $vector),
+                    neon => s.vectorize(|| copy_blocks::<
+                        _, <fearless_simd::Neon as Simd>::$vector, _, _, { 2048 / size_of::<$ty>() },
+                    >(s, input, output, predicate)),
+                    wasm => elements!(@wasm s, input, output, predicate, $ty, $vector),
                     scalar => copy_tail(input, output, &predicate),
                 )
             }
         }
     )+};
-    (@portable $s:ident, $input:ident, $output:ident, $predicate:ident, $ty:ty, $vector:ident) => {{
+    (@wasm $s:ident, $input:ident, $output:ident, $predicate:ident, $ty:ty, $vector:ident) => {{
         #[inline(always)]
         fn run<S: Simd, P: CopyPredicate<$ty>, O: CopyOutput<$ty>>(
             s: S, input: &[$ty], output: &mut [O], predicate: P,
@@ -162,6 +165,11 @@ elements! {
     u64 => u64s, compress_store_u64x8;
 }
 
+#[cfg(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline(always)]
 fn copy_vectors<S, V, P, O>(
     s: S,
@@ -214,9 +222,9 @@ fn copy_equal32<T: SimdIntElement, O: CopyOutput<T>>(
     Some(count)
 }
 
-// AVX2 lacks a native exact compress-store. Stage full-width writes and
-// copy the live prefix once per block, as in Highway.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+// AVX2 and Neon lack a native exact compress-store. Stage full-width writes
+// and copy the live prefix once per block, as in Highway.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn copy_blocks<S, V, P, O, const BLOCK: usize>(
     s: S,
@@ -255,10 +263,7 @@ where
     Some(written + copy_tail(tail, output, &predicate)?)
 }
 
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[inline(always)]
 fn exact_store<S: Simd, V: SimdInt<S>, O: CopyOutput<V::Element>>(
     _: S,

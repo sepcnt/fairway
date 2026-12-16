@@ -1,0 +1,35 @@
+name: NEON CopyIf A/B
+
+on:
+  push:
+    branches: [ci-neon-copyif]
+
+permissions:
+  contents: read
+
+jobs:
+  neon-copyif:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+      - name: Prepare stable Rust and the original Highway fixture
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustc +stable -vV
+          bash patches/apply-fearless-simd.sh
+          cmake -S benches/highway -B "$RUNNER_TEMP/highway" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DHIGHWAY_SOURCE="$GITHUB_WORKSPACE/upstream/highway"
+          cmake --build "$RUNNER_TEMP/highway" --target fairway_algo_fixture --parallel
+      - name: Compare the original NEON CopyIf workloads on one runner
+        run: bash .github/criterion/neon-copyif-ab.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: original-neon-copyif-ab
+          path: ${{ runner.temp }}/neon-copyif-ab/
+          if-no-files-found: ignore
