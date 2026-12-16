@@ -5,8 +5,7 @@
 use core::cmp::Ordering;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use fearless_simd::WordTable;
-use fearless_simd::{QwordTable, prelude::*};
+use fearless_simd::{QwordTable, WordTable, prelude::*};
 
 use crate::sort::{K64V64, Key, Order};
 
@@ -422,7 +421,12 @@ impl StripeKey for K64V64 {
 
 impl StripeKey for i64 {
     fn sort_counted(keys: &mut [Self], order: Order) -> bool {
-        sort_aligned_domain::<_, 256>(keys, order, core::convert::identity, core::convert::identity)
+        sort_aligned_domain::<_, 256>(
+            keys,
+            order,
+            core::convert::identity,
+            core::convert::identity,
+        )
     }
 
     fn classify<F: Fn(Self, Self) -> Ordering, const BLOCK: usize, const EQUAL: bool>(
@@ -430,7 +434,9 @@ impl StripeKey for i64 {
         classifier: &Classifier<Self>,
         compare: &F,
     ) -> Option<Stripe<Self, BLOCK>> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         let tree = &classifier.tree;
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         macro_rules! deep {
             ($pad:literal) => {{
                 let sorted = &classifier.splitters;
@@ -625,16 +631,16 @@ impl StripeKey for i32 {
 // Share only the deep duplicate-key fallback. Keep ordinary buckets
 // and both SIMD paths specialized at their literal depths.
 #[inline(never)]
-fn classify_deep_i32_scalar<
-    F: Fn(i32, i32) -> Ordering,
-    const BLOCK: usize,
-    const DESC: bool,
->(
+fn classify_deep_i32_scalar<F: Fn(i32, i32) -> Ordering, const BLOCK: usize, const DESC: bool>(
     xs: &mut [i32],
     classifier: &Classifier<i32>,
     compare: &F,
 ) -> Option<Stripe<i32, BLOCK>> {
-    let order = if DESC { Order::Descending } else { Order::Ascending };
+    let order = if DESC {
+        Order::Descending
+    } else {
+        Order::Ascending
+    };
     // The dynamic loop selects the last upper bound directly rather than
     // constructing a depth-specific array with that bound duplicated.
     classify_projected::<i32, i32, F, BLOCK, true, 0, 0, false>(
@@ -926,6 +932,7 @@ fn classify_deep_avx512<
     Some(phase)
 }
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn classify_simd<
     F: Fn(i64, i64) -> Ordering,
@@ -970,6 +977,7 @@ fn classify_simd<
 }
 
 /// Feed the original scatter in input order; only splitter search is SIMD.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn classify_simd_depth<
     T: Copy + 'static,

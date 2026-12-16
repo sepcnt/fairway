@@ -44,16 +44,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let cold = stock
         && first.is_some_and(|first| adapter.target_name(first) == name)
         && adapter.cold_available();
-    let workers: Vec<_> = if stock {
-        adapter.selected_workers().collect()
-    } else {
-        Vec::new()
-    };
-    let worker_ids: Vec<_> = workers
-        .iter()
-        .copied()
-        .map(SortAdapter::parallel_id)
-        .collect();
+    let stock_single = stock && adapter.stock_single_available()?;
     let micro: Vec<_> = if stock {
         adapter
             .selected_micro_cases()
@@ -76,7 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .iter()
         .map(|case| case.id())
         .chain(cold.then_some(SortAdapter::COLD_ID))
-        .chain(worker_ids.iter().map(String::as_str))
+        .chain(stock_single.then_some(SortAdapter::STOCK_SINGLE_ID))
         .chain(micro.iter().map(|case| case.id()));
     let matrix = SortCases::new(ids)?;
     let lane = if hybrid { "IPS4o-VQSort" } else { "Original" };
@@ -94,8 +85,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         if cold {
             adapter.register_cold(&matrix, &mut group);
         }
-        for n in workers {
-            adapter.register_parallel(&matrix, &mut group, n);
+        if stock_single {
+            adapter.register_stock_single(&matrix, &mut group)?;
         }
         for case in &micro {
             adapter.register_micro(&matrix, &mut group, *case);

@@ -39,7 +39,16 @@ macro_rules! integers {
                     s,
                     avx512 => integers!(@target Avx512, s, input, $ty, $vector $(, $shift512)?),
                     avx2 => integers!(@target Avx2, s, input, $ty, $vector $(, $shift2)?),
-                    portable => integers!(@general s, input, $ty, $vector),
+                    neon => {
+                        if size_of::<$ty>() == 2 {
+                            s.vectorize(|| unique_neon_halfwords::<
+                                <fearless_simd::Neon as Simd>::$vector,
+                            >(s, input))
+                        } else {
+                            integers!(@general s, input, $ty, $vector)
+                        }
+                    },
+                    wasm => integers!(@general s, input, $ty, $vector),
                     scalar => unique_tail(input, 1, 1),
                 )
             }
@@ -86,8 +95,8 @@ integers! {
     u8 => u8s, avx2 = 31, avx512 = 63;
     i16 => i16s, avx512 = 31;
     u16 => u16s, avx512 = 31;
-    i32 => i32s;
-    u32 => u32s;
+    i32 => i32s, avx2 = 7;
+    u32 => u32s, avx2 = 7;
     i64 => i64s, avx2 = 3;
     u64 => u64s, avx2 = 3;
 }
@@ -141,7 +150,10 @@ fn unique_avx2_bytes(s: fearless_simd::Avx2, input: &mut [u8]) -> usize {
         // anchor of the suffix, and never write the preceding bytes.
         let mut from = 32;
         while input.len() - from > 32 {
-            if !run_heads::<_, u8x32<_>>(s, &input[from..from + 33]).1.all_true() {
+            if !run_heads::<_, u8x32<_>>(s, &input[from..from + 33])
+                .1
+                .all_true()
+            {
                 break;
             }
             from += 32;
@@ -198,7 +210,11 @@ fn unique_binary_bytes(s: fearless_simd::Avx2, input: &mut [u8], a: u8, b: u8) -
             // The first row containing a third value is still unread.
             // Resume at the same frontiers so that its output is moved once.
             unique_shifted_from::<_, u8x32<_>, 31>(
-                s, input, read, written, u8x32::splat(s, previous),
+                s,
+                input,
+                read,
+                written,
+                u8x32::splat(s, previous),
             )
         },
     )
@@ -244,6 +260,40 @@ where
         read += width;
     }
     finish_tail(input, read, written, previous[width - 1])
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn unique_neon_halfwords<V>(s: fearless_simd::Neon, input: &mut [V::Element]) -> usize
+where
+    V: SimdBase<fearless_simd::Neon>,
+    V::Element: Eq,
+{
+    let (mut read, mut written) = (1, 1);
+    let mut previous = V::splat(s, input[0]);
+    while input.len() - read >= 8 {
+        let row = V::from_slice(s, &input[read..read + 8]);
+        let heads = row.simd_ne(previous.slide::<7>(row));
+        match heads.to_bitmask() {
+            0 => {}
+            0xff => {
+                // If all lanes stay and no earlier lanes were removed,
+                // this row is already at its final location.
+                if written != read {
+                    row.store_slice(&mut input[written..written + 8]);
+                }
+                written += 8;
+            }
+            bits => {
+                row.compress(heads)
+                    .store_slice(&mut input[written..written + 8]);
+                written += bits.count_ones() as usize;
+            }
+        }
+        previous = row;
+        read += 8;
+    }
+    finish_tail(input, read, written, previous[7])
 }
 
 #[inline(always)]

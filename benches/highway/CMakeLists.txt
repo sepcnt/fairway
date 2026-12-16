@@ -71,14 +71,14 @@ function(fixture target)
 endfunction()
 
 read_pinned(contrib/sort/bench_parallel.cc)
-extract("class ThreadPool {" "void BenchParallel() {" pinned_parallel_worker.inc)
+extract("class ThreadPool {" "void BenchParallel() {" pinned_stock_worker.inc)
 read_pinned(contrib/sort/bench_sort.cc)
 extract("enum class BenchmarkModes {" "HWY_NOINLINE void BenchAllSort()" pinned_sort_sizes.inc)
 read_pinned(contrib/hash/hash_bench.cc)
 string(REGEX MATCH "const size_t kNumKeys = [0-9]+;" pinned_int_hash_count "${pinned}")
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/pinned_int_hash_count.inc" CONTENT "${pinned_int_hash_count}\n")
 fixture(fairway_integer_hash_fixture SOURCES int-hash-fixture.cc LIBS hwy Threads::Threads)
-fixture(fairway_highway SOURCES sort.cc input.cc warm.cc cold.cc parallel.cc micro.cc
+fixture(fairway_highway SOURCES sort.cc input.cc warm.cc cold.cc stock-single.cc micro.cc
   ${SORT_SOURCES} LIBS hwy Threads::Threads)
 
 # Do not fork the suite. The upstream .cc file is compiled in place. Only

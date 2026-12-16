@@ -2,8 +2,8 @@
 use core::{ffi::c_void, hint::black_box, mem::MaybeUninit, ptr::NonNull, slice};
 use criterion::{Criterion, Throughput};
 use fairway::bit_pack::{
-    Packing, pack8_blocks_fitting, pack16_blocks_fitting, pack32_blocks, pack64_blocks, unpack8_blocks,
-    unpack16_blocks, unpack32_blocks, unpack64_blocks,
+    Packing, pack8_blocks_fitting, pack16_blocks_fitting, pack32_blocks, pack64_blocks,
+    unpack8_blocks, unpack16_blocks, unpack32_blocks, unpack64_blocks,
 };
 use fairytile::dispatch::Tier;
 use libloading::Library;

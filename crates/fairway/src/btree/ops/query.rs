@@ -147,15 +147,18 @@ pub(in crate::btree) fn find<'a, K: TreeKey, V: TreeValue + 'a, const BATCH: boo
 }
 
 #[inline(always)]
-fn visit_bound_requests<'a, K: TreeKey, V: TreeValue, S: Simd, const BATCH: bool>(
+fn visit_bound_requests<'a, K: TreeKey, S: Simd, const BATCH: bool>(
     s: S,
     root: &'a Root<K>,
     keys: &[K],
+    has_values: bool,
     emit: impl FnMut(Option<&'a Leaf>, u64),
 ) {
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let _ = has_values;
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if !BATCH
-        && size_of::<V>() != 0
+        && has_values
         && size_of::<K::Word>() == 8
         && matches!(s.level(), fearless_simd::Level::Avx2(_))
     {
@@ -202,7 +205,7 @@ pub(in crate::btree) fn bounds<
                         }
                     }
                 }
-                visit_bound_requests::<K, V, _, BATCH>(s, root, tail, #[inline(always)] |leaf, key| {
+                visit_bound_requests::<K, _, BATCH>(s, root, tail, size_of::<V>() != 0, #[inline(always)] |leaf, key| {
                     let slot = match leaf {
                         Some(leaf) => leaf_bound::<K, V, _>(s, leaf, key, UPPER),
                         None => 0,

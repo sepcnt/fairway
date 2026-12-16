@@ -68,8 +68,8 @@ mod native {
     pub(super) type SetTarget = unsafe extern "C" fn(i64);
     pub(super) type WarmSizes = unsafe extern "C" fn(u32, *mut usize, usize) -> usize;
     pub(super) type WarmFlags = unsafe extern "C" fn(i64) -> u32;
-    pub(super) type ParallelThreads = unsafe extern "C" fn() -> usize;
-    pub(super) type ParallelSamples = unsafe extern "C" fn(usize, u64, Option<Direct>) -> f64;
+    pub(super) type StockSingleAvailable = unsafe extern "C" fn() -> bool;
+    pub(super) type StockSingleSamples = unsafe extern "C" fn(u64, Option<Direct>) -> f64;
     pub(super) type MicroFlags = unsafe extern "C" fn() -> u32;
     pub(super) type BaseSamples = unsafe extern "C" fn(u32, u64, Option<Direct>) -> f64;
     pub(super) type Partition = unsafe extern "C" fn(u32, bool, *mut c_void, usize, *const c_void);
@@ -263,12 +263,10 @@ pub struct SortAdapter {
     set_target: native::SetTarget,
     warm_flags: native::WarmFlags,
     warm_sizes: native::WarmSizes,
-    parallel_threads: native::ParallelThreads,
-    parallel: native::ParallelSamples,
     cold_available: native::ColdAvailable,
     cold: native::ColdSamples,
     sample: native::WarmSamples,
-    _library: Library,
+    library: Library,
 }
 
 impl SortAdapter {
@@ -302,12 +300,10 @@ impl SortAdapter {
             set_target: get!("set_target"),
             warm_flags: get!("warm_flags"),
             warm_sizes: get!("warm_sizes"),
-            parallel_threads: get!("parallel_threads"),
-            parallel: get!("parallel_samples"),
             cold_available: get!("cold_available"),
             cold: get!("cold_samples"),
             sample: get!("warm_samples"),
-            _library: library,
+            library,
         })
     }
 
@@ -432,13 +428,14 @@ impl SortAdapter {
         Ok(leaf)
     }
 
-    /// The original worker sweep excluding the thread pool's limit.
-    pub fn selected_workers(&self) -> impl Iterator<Item = usize> {
-        // SAFETY: this only reads the current target and host concurrency.
-        let threads = unsafe { (self.parallel_threads)() };
-        (1..threads)
-            .step_by((threads / 16).max(1))
-            .take_while(|&n| n <= 8)
+    pub fn stock_single_available(&self) -> Result<bool, libloading::Error> {
+        // SAFETY: a stock fixture supplied to open has this ABI; this only
+        // queries the selected Highway target. Hybrid never needs this symbol.
+        let available = unsafe {
+            self.library
+                .get::<native::StockSingleAvailable>(b"fairway_hwy_stock_single_available\0")?
+        };
+        Ok(unsafe { available() })
     }
 
     pub fn selected_micro_cases(&self) -> impl Iterator<Item = MicroCase> {
@@ -492,31 +489,33 @@ impl SortAdapter {
         );
     }
 
-    pub fn parallel_id(workers: usize) -> String {
-        format!("sort/parallel/i64/asc/uniform32/100000000/{workers}")
-    }
+    /// Keep the original Criterion ID for the one-worker stock workload.
+    pub const STOCK_SINGLE_ID: &'static str = "sort/parallel/i64/asc/uniform32/100000000/1";
 
     /// # Safety
-    /// Select the upstream-supported parallel target and pass a worker
-    /// count from its worker sweep.
-    pub unsafe fn register_parallel(
+    /// The active stock fixture must support the one-worker workload.
+    pub unsafe fn register_stock_single(
         &self,
         matrix: &SortCases<'_>,
         group: &mut BenchmarkGroup<'_, WallTime>,
-        workers: usize,
-    ) {
-        group.throughput(Throughput::Bytes(800_000_000 * workers as u64));
+    ) -> Result<(), libloading::Error> {
+        // SAFETY: callers register this row only with the matching stock fixture.
+        let samples = unsafe {
+            self.library
+                .get::<native::StockSingleSamples>(b"fairway_hwy_stock_single_samples\0")?
+        };
+        group.throughput(Throughput::Bytes(800_000_000));
         let timed = |iterations, kernel| {
-            // SAFETY: caller chooses a worker count from the native sweep.
-            let seconds = unsafe { (self.parallel)(workers, iterations, kernel) };
-            Duration::from_secs_f64(seconds)
+            // SAFETY: the fixture owns the live buffers passed to the kernel.
+            Duration::from_secs_f64(unsafe { samples(iterations, kernel) })
         };
         matrix.register_original_timed(
             group,
-            &Self::parallel_id(workers),
+            Self::STOCK_SINGLE_ID,
             |iterations| timed(iterations, Some(fairway_scalar_for_upstream_test)),
             |iterations| timed(iterations, None),
         );
+        Ok(())
     }
 
     /// # Safety

@@ -105,15 +105,16 @@ macro_rules! narrow {
                                 ($row:literal) => {{
                                     let packet = load_row::<S, Vector<S>>(s, input, $start + $row);
                                     store_row::<S, Vector<S>, O>(
-                                        output, $start + $row, packet & mask,
+                                        output,
+                                        $start + $row,
+                                        packet & mask,
                                     );
                                     packet >> 14u32
                                 }};
                             }
                             let low = (decode!(0) | (decode!(1) << 2u32))
                                 | ((decode!(2) | (decode!(3) << 2u32)) << 4u32);
-                            let high = (decode!(4) | (decode!(5) << 2u32))
-                                | (decode!(6) << 4u32);
+                            let high = (decode!(4) | (decode!(5) << 2u32)) | (decode!(6) << 4u32);
                             store_row::<S, Vector<S>, O>(output, $spill, low | (high << 8u32));
                         }};
                     }
@@ -333,7 +334,11 @@ fn half_piece<
     // Halfword shifts cannot carry between lanes. If the route already
     // accepts every remaining input bit, its explicit mask is redundant.
     let live = 1usize.wrapping_shl(BITS as u32) - 1;
-    let reachable = if R != 0 { live >> R } else { (live << L) & 0xffff };
+    let reachable = if R != 0 {
+        live >> R
+    } else {
+        (live << L) & 0xffff
+    };
     if FITTING && reachable & !MASK == 0 {
         row
     } else {

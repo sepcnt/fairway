@@ -206,9 +206,9 @@ fn split_opposite_pairs<S: Simd, Tail: NarrowBackend<S>>(
         |block| load4(s, block),
         #[inline(always)]
         |window, keys, batch| {
-            store_batch::<_, _, BANK, true, false>(
-                window, keys, batch, pivot, true, |v, mask| v.partition(mask),
-            );
+            store_batch::<_, _, BANK, true, false>(window, keys, batch, pivot, true, |v, mask| {
+                v.partition(mask)
+            });
         },
     );
     Tail::drain::<true, false>(&mut window, keys, pivot, scalar_pivot);
