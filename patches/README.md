@@ -195,3 +195,7 @@ hashing keep the existing implementation.
 Apply `fearless-simd-neon-register-byte-compress.patch` after the patches
 above. It uses the existing splice controls to pack NEON byte lanes without
 assembling a variable-length shuffle table on the stack.
+
+Apply `fearless-simd-neon-partition4.patch` after the patches above.
+It makes NEON four-lane i32 partition reuse the existing eight-lane
+control table instead of partitioning lanes one at a time.

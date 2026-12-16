@@ -50,4 +50,5 @@ wasm-compress-store
 splitter-tables
 vaes-pair
 neon-register-byte-compress
+neon-partition4
 PATCHES

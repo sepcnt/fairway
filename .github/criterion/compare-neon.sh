@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-scope=${1:?expected unique, base64, base64-decode or byte-compress}
+scope=${1:?expected unique, unique-words, base64, base64-decode, byte-compress or partition4}
 case $scope in
-    unique)
+    unique|unique-words)
         bench=algo
         fixture=algo
         source=crates/fairway/src/algo/unique.rs
         data_dir=criterion
-        report_dir=neon-unique-ab
-        title='i16 Unique'
-        prefix='algo/unique/10000/NEON/i16/'
+        if [[ $scope == unique-words ]]; then
+            report_dir=neon-i32-unique-ab
+            title='i32 Unique'
+            prefix='algo/unique/10000/NEON/i32/'
+        else
+            report_dir=neon-unique-ab
+            title='i16 Unique'
+            prefix='algo/unique/10000/NEON/i16/'
+        fi
         filter="^${prefix}(random-runs|fixed-runs)/"
         pairs=13
         ;;
@@ -43,6 +49,16 @@ case $scope in
         filter="^${prefix}(random-runs|fixed-runs)/"
         pairs=13
         ;;
+    partition4)
+        bench=sort
+        source=patches/fearless-simd-neon-partition4.patch
+        data_dir=sort
+        report_dir=neon-sort-partition-ab
+        title='million-key single-thread Sort'
+        prefix='sort/direct/'
+        filter='^Original-NEON/(Fairway|Highway)/sort/direct/(i32/desc/uniform32|i64/asc/uniform8|f32/asc/uniform32)/1000000$'
+        pairs=3
+        ;;
     *) echo "Unknown NEON comparison: $1" >&2; exit 1 ;;
 esac
 baseline=${2-}
@@ -61,18 +77,29 @@ fi
 report="$RUNNER_TEMP/$report_dir"
 candidate_data="$RUNNER_TEMP/$data_dir/NEON"
 export FAIRWAY_BENCH_ISA=NEON
-export FAIRWAY_BENCH_FIXTURE="$RUNNER_TEMP/highway/libfairway_${fixture}_fixture.dylib"
+if [[ $bench == sort ]]; then
+    package=fairway-bench-sort
+    export FAIRWAY_SORT_LANE=stock
+    export FAIRWAY_SORT_FIXTURE="$RUNNER_TEMP/highway/libfairway_highway.dylib"
+else
+    package=fairway-bench-algo
+    export FAIRWAY_BENCH_FIXTURE="$RUNNER_TEMP/highway/libfairway_${fixture}_fixture.dylib"
+fi
 export CRITERION_HOME="$report/baseline/NEON"
 test -d "$candidate_data"
 mkdir -p "$CRITERION_HOME"
 printf 'baseline=%s\ncandidate=%s\nmodel=%s\n' "$baseline" "$candidate" \
     "$(sysctl -n machdep.cpu.brand_string)" > "$report/provenance.txt"
 candidate_bin=$(sed -nE "s/^ +Running benches\\/${bench}\\.rs \\((.*)\\)$/\\1/p" "$candidate_data/run.log")
+if [[ $bench == sort ]]; then
+    candidate_bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' \
+        "$RUNNER_TEMP/$data_dir/build.jsonl")
+fi
 if [[ -f $candidate_bin ]]; then
     printf 'candidate_binary_bytes=%s\n' "$(stat -f '%z' "$candidate_bin")" >> "$report/provenance.txt"
 fi
 
-if [[ $scope == byte-compress ]]; then
+if [[ $scope == byte-compress || $scope == partition4 ]]; then
     upstream=upstream/fearless_simd
     patch="$PWD/$source"
     git -C "$upstream" apply -R -- "$patch"
@@ -92,7 +119,7 @@ else
     trap 'git show "$candidate:$source" > "$source"' EXIT
     git show "$baseline:$source" > "$source"
 fi
-cargo +stable bench --locked -p fairway-bench-algo --bench "$bench" --no-run --message-format=json \
+cargo +stable bench --locked -p "$package" --bench "$bench" --no-run --message-format=json \
     > "$report/baseline-build.jsonl"
 bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' "$report/baseline-build.jsonl")
 test -x "$bin"
@@ -107,11 +134,11 @@ import sys
 from pathlib import Path
 from statistics import median
 
-from summarize import BASE64_CASE, CASE, measurements
+from summarize import BASE64_CASE, CASE, SORT_CASE, measurements
 
 report, candidate = map(Path, sys.argv[1:3])
 bench, title, prefix, pairs = sys.argv[3:]
-pattern = BASE64_CASE if bench == "base64" else CASE
+pattern = {"algo": CASE, "base64": BASE64_CASE, "sort": SORT_CASE}[bench]
 base = measurements(report / "baseline" / "NEON", pattern)
 new = {
     key: values

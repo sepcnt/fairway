@@ -251,6 +251,7 @@ jobs:
           path: ${{ runner.temp }}/bit-pack/
           if-no-files-found: ignore
       - name: Original single-thread Sort Criterion on NEON
+        id: sort-neon
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
@@ -277,17 +278,17 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.cmake-cache.outputs.cache-primary-key }}
-      - name: Compare NEON i16 Unique with stock on the same runner
-        if: ${{ !cancelled() && steps.neon.outcome == 'success' }}
+      - name: Compare NEON i32 Unique with stock on the same runner
+        if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.neon-unique-validation.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/compare-neon.sh unique "$BEFORE"
-      - name: Upload NEON i16 Unique comparison
+        run: bash .github/criterion/compare-neon.sh unique-words "$BEFORE"
+      - name: Upload NEON i32 Unique comparison
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: criterion-neon-i16-unique-comparison
-          path: ${{ runner.temp }}/neon-unique-ab/
+          name: criterion-neon-i32-unique-comparison
+          path: ${{ runner.temp }}/neon-i32-unique-ab/
           if-no-files-found: ignore
       - name: Compare NEON byte compaction with stock on the same runner
         if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.neon-unique-validation.outcome == 'success' }}
@@ -300,6 +301,18 @@ jobs:
         with:
           name: criterion-neon-u8-compaction-comparison
           path: ${{ runner.temp }}/neon-u8-compact-ab/
+          if-no-files-found: ignore
+      - name: Compare NEON four-lane Sort partition with stock on the same runner
+        if: ${{ !cancelled() && steps.sort-neon.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/compare-neon.sh partition4 "$BEFORE"
+      - name: Upload NEON four-lane Sort partition comparison
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-sort-partition-comparison
+          path: ${{ runner.temp }}/neon-sort-partition-ab/
           if-no-files-found: ignore
       - name: Compare NEON Base64 decode with stock on the same runner
         if: ${{ !cancelled() && steps.base64-neon.outcome == 'success' }}

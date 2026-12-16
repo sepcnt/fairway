@@ -1,0 +1,17 @@
+diff --git a/fearless_simd/src/generated/neon.rs b/fearless_simd/src/generated/neon.rs
+--- a/fearless_simd/src/generated/neon.rs
++++ b/fearless_simd/src/generated/neon.rs
+@@ -3613,4 +3613,13 @@
+     }
+     #[inline(always)]
++    fn partition_i32x4(self, values: i32x4<Self>, mask: mask32x4<Self>) -> (i32x4<Self>, usize) {
++        let bits = mask.to_bitmask() as usize & 15;
++        // With all high lanes unselected, the first four slots of the
++        // eight-lane control partition exactly the four low lanes.
++        let control = &crate::support::neon_partition::PARTITION_32[bits].0[..16];
++        let indices = u8x16::from_slice(self, control);
++        (values.swizzle_dyn(indices), bits.count_ones() as usize)
++    }
++    #[inline(always)]
+     fn compress_i32x4(self, values: i32x4<Self>, mask: mask32x4<Self>) -> i32x4<Self> {
+         let bits = self.to_bitmask_mask32x4(mask) as usize & 15;
