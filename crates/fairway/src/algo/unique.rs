@@ -30,7 +30,7 @@ pub fn all_unique<T: UniqueElement>(input: &[T]) -> bool {
 }
 
 macro_rules! integers {
-    ($($ty:ty => $vector:ident $(, avx2 = $shift2:literal)? $(, avx512 = $shift512:literal)?);+ $(;)?) => {$(
+    ($($ty:ty => $vector:ident $(, avx2 = $shift2:literal)? $(, avx512 = $shift512:literal)? $(, neon = $neon:ident)?);+ $(;)?) => {$(
         impl UniqueElement for $ty {}
         impl sealed::UniqueElement for $ty {
             #[inline]
@@ -39,15 +39,7 @@ macro_rules! integers {
                     s,
                     avx512 => integers!(@target Avx512, s, input, $ty, $vector $(, $shift512)?),
                     avx2 => integers!(@target Avx2, s, input, $ty, $vector $(, $shift2)?),
-                    neon => {
-                        if size_of::<$ty>() == 2 {
-                            s.vectorize(|| unique_neon_halfwords::<
-                                <fearless_simd::Neon as Simd>::$vector,
-                            >(s, input))
-                        } else {
-                            integers!(@general s, input, $ty, $vector)
-                        }
-                    },
+                    neon => integers!(@neon s, input, $ty, $vector $(, $neon)?),
                     wasm => integers!(@general s, input, $ty, $vector),
                     scalar => unique_tail(input, 1, 1),
                 )
@@ -88,13 +80,19 @@ macro_rules! integers {
     (@target $target:ident, $s:ident, $input:ident, $ty:ty, $vector:ident, $shift:literal) => {
         $s.vectorize(|| unique_shifted::<_, <fearless_simd::$target as Simd>::$vector, $shift>($s, $input))
     };
+    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident) => {
+        integers!(@general $s, $input, $ty, $vector)
+    };
+    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, halfwords) => {
+        $s.vectorize(|| unique_neon_halfwords::<<fearless_simd::Neon as Simd>::$vector>($s, $input))
+    };
 }
 
 integers! {
     i8 => i8s, avx2 = 31, avx512 = 63;
     u8 => u8s, avx2 = 31, avx512 = 63;
-    i16 => i16s, avx512 = 31;
-    u16 => u16s, avx512 = 31;
+    i16 => i16s, avx512 = 31, neon = halfwords;
+    u16 => u16s, avx512 = 31, neon = halfwords;
     i32 => i32s, avx2 = 7;
     u32 => u32s, avx2 = 7;
     i64 => i64s, avx2 = 3;
@@ -269,31 +267,56 @@ where
     V: SimdBase<fearless_simd::Neon>,
     V::Element: Eq,
 {
+    const LANES: usize = 8;
     let (mut read, mut written) = (1, 1);
-    let mut previous = V::splat(s, input[0]);
-    while input.len() - read >= 8 {
-        let row = V::from_slice(s, &input[read..read + 8]);
-        let heads = row.simd_ne(previous.slide::<7>(row));
-        match heads.to_bitmask() {
-            0 => {}
-            0xff => {
-                // If all lanes stay and no earlier lanes were removed,
-                // this row is already at its final location.
-                if written != read {
-                    row.store_slice(&mut input[written..written + 8]);
-                }
-                written += 8;
-            }
-            bits => {
-                row.compress(heads)
-                    .store_slice(&mut input[written..written + 8]);
-                written += bits.count_ones() as usize;
-            }
+    let first = input[0];
+    let anchor = V::splat(s, first);
+    let mut previous = anchor;
+    // A run of the first value needs no writes. Find the next distinct
+    // value before choosing whether the prefix admits an alternating output.
+    let second = loop {
+        if input.len() - read < LANES {
+            return finish_tail(input, read, written, first);
         }
+        let row = V::from_slice(s, &input[read..read + LANES]);
+        let different = row.simd_ne(anchor).to_bitmask();
+        if different != 0 {
+            break row[different.trailing_zeros() as usize];
+        }
+        read += LANES;
+    };
+
+    // For any prefix containing only those two values, counting transitions
+    // is enough: the surviving runs alternate, even when run lengths vary.
+    let other = V::splat(s, second);
+    while input.len() - read >= LANES {
+        let row = V::from_slice(s, &input[read..read + LANES]);
+        if !(row.simd_eq(anchor) | row.simd_eq(other)).all_true() {
+            break;
+        }
+        let heads = row.simd_ne(previous.slide::<{ LANES - 1 }>(row));
+        written += heads.to_bitmask().count_ones() as usize;
         previous = row;
-        read += 8;
+        read += LANES;
     }
-    finish_tail(input, read, written, previous[7])
+    if written != read && written != 1 {
+        let (rows, tail) = input[..written].as_chunks_mut::<LANES>();
+        let pattern = V::from_fn(s, |lane| if lane % 2 == 0 { first } else { second });
+        for row in rows {
+            pattern.store_slice(row);
+        }
+        tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
+    }
+
+    // After a third value, avoid branching on the per-packet run mask.
+    while input.len() - read >= LANES {
+        let row = V::from_slice(s, &input[read..read + LANES]);
+        let heads = row.simd_ne(previous.slide::<{ LANES - 1 }>(row));
+        written += store_row::<_, V>((row, heads), &mut input[written..written + LANES]);
+        previous = row;
+        read += LANES;
+    }
+    finish_tail(input, read, written, previous[LANES - 1])
 }
 
 #[inline(always)]

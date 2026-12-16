@@ -21,6 +21,10 @@ test -d "$candidate_data"
 mkdir -p "$CRITERION_HOME"
 printf 'baseline=%s\ncandidate=%s\nmodel=%s\n' "$baseline" "$candidate" \
     "$(sysctl -n machdep.cpu.brand_string)" > "$report/provenance.txt"
+candidate_bin=$(sed -nE 's/^ +Running benches\/algo\.rs \((.*)\)$/\1/p' "$candidate_data/run.log")
+if [[ -f $candidate_bin ]]; then
+    printf 'candidate_binary_bytes=%s\n' "$(stat -f '%z' "$candidate_bin")" >> "$report/provenance.txt"
+fi
 
 trap 'git show "$candidate:$source" > "$source"' EXIT
 git show "$baseline:$source" > "$source"
@@ -28,6 +32,7 @@ cargo +stable bench --locked -p fairway-bench-algo --bench algo --no-run --messa
     > "$report/baseline-build.jsonl"
 bin=$(jq -er 'select(.executable and .target.name == "algo") | .executable' "$report/baseline-build.jsonl")
 test -x "$bin"
+printf 'baseline_binary_bytes=%s\n' "$(stat -f '%z' "$bin")" >> "$report/provenance.txt"
 filter='^algo/unique/10000/NEON/i16/(random-runs|fixed-runs)/'
 "$bin" --list "$filter" > "$CRITERION_HOME/list"
 test "$(grep -c ': benchmark$' "$CRITERION_HOME/list")" = 26

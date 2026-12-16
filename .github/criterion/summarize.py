@@ -9,6 +9,7 @@ from statistics import median
 
 EXPECTED_PAIRS = {"copy-if": 3 * 7, "unique": 4 * (6 + 7)}
 CASE = re.compile(r"(algo/(copy-if|unique)/10000/([^/]+)/.+)/(Fairway|Highway)$")
+BASE64_CASE = re.compile(r"(base64/(test-derived)/([^/]+)/.+)/(Fairway|Highway)$")
 HEADER = (
     "criterion_id",
     "fairway_mean_ns",
@@ -21,12 +22,12 @@ HEADER = (
 )
 
 
-def measurements(root):
+def measurements(root, pattern=CASE):
     cases = {}
     for artifact in sorted(root.rglob("new/benchmark.json")):
-        case = CASE.fullmatch(json.loads(artifact.read_text())["full_id"])
+        case = pattern.fullmatch(json.loads(artifact.read_text())["full_id"])
         if case is None:
-            raise ValueError(f"Not an original Algo Criterion ID: {artifact}")
+            raise ValueError(f"Unexpected original Criterion ID: {artifact}")
         key, kind, isa, engine = case.groups()
         if isa != root.name:
             raise ValueError(f"Mixed ISA in {artifact}")
@@ -39,8 +40,9 @@ def measurements(root):
     return cases
 
 
-def summarize(root, platform):
-    print(f"## Original Algo Criterion · {platform}")
+def summarize(root, platform, suite="Algo"):
+    pattern, expected_pairs = (BASE64_CASE, {"test-derived": 5}) if suite == "Base64" else (CASE, EXPECTED_PAIRS)
+    print(f"## Original {suite} Criterion · {platform}")
     print("Fairway and Highway are paired on the same runner and in the same run. "
           "Negative deltas mean Fairway is faster; these are not cross-runner thresholds.")
     if (root / "avx3-skipped.txt").is_file():
@@ -50,7 +52,7 @@ def summarize(root, platform):
     if not iss:
         print("\nNo Criterion measurements were produced.")
     for directory in iss:
-        cases = measurements(directory)
+        cases = measurements(directory, pattern)
         rows = [
             (kind, key, engines["Fairway"], engines["Highway"],
              engines["Fairway"][0] / engines["Highway"][0])
@@ -64,7 +66,7 @@ def summarize(root, platform):
                 writer.writerow((key, *fairway, *highway, ratio))
 
         print(f"\n### {directory.name}")
-        for kind, expected in EXPECTED_PAIRS.items():
+        for kind, expected in expected_pairs.items():
             group = [ratio for op, _, _, _, ratio in rows if op == kind]
             status = f"; median {(median(group) - 1):+.1%}" if group else ""
             print(f"- {kind}: {len(group)}/{expected} paired workloads{status}")
@@ -77,4 +79,4 @@ def summarize(root, platform):
 
 
 if __name__ == "__main__":
-    summarize(Path(sys.argv[1]), sys.argv[2])
+    summarize(Path(sys.argv[1]), *sys.argv[2:])

@@ -29,9 +29,9 @@ forward!(single, f32, fairway_math_exp_f32);
 forward!(double, f64, fairway_math_exp_f64);
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use fearless_simd::{Avx512, Avx512Scale};
+use fearless_simd::{Avx512, Avx512Scale, f32x8, f32x16, f64x4, f64x8};
 
-use fearless_simd::{f32x4, f32x8, f32x16, f64x2, f64x4, f64x8, prelude::*};
+use fearless_simd::{f32x4, f64x2, prelude::*};
 
 macro_rules! evaluate_for_op {
     ($op:expr, $evaluate:ident, $v:expr) => {

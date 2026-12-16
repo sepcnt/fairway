@@ -122,6 +122,13 @@ jobs:
       - name: Clippy
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
         run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+      - name: Compile portable Wasm SIMD128
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.bootstrap.outcome == 'success' }}
+        env:
+          RUSTFLAGS: -C target-feature=+simd128
+        run: |
+          rustup target add --toolchain stable wasm32-unknown-unknown
+          cargo +stable check --locked -p fairway --lib --target wasm32-unknown-unknown
       - name: Build the pinned Highway Algo fixture
         id: highway
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
@@ -161,6 +168,27 @@ jobs:
         with:
           name: criterion-${{ matrix.artifact }}
           path: ${{ runner.temp }}/criterion/
+          if-no-files-found: ignore
+      - name: Original Base64 Criterion on NEON
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          FAIRWAY_BENCH_ISA: NEON
+          FAIRWAY_BENCH_FIXTURE: ${{ runner.temp }}/highway/libfairway_base64_fixture.dylib
+          CRITERION_HOME: ${{ runner.temp }}/base64/NEON
+        run: |
+          set -o pipefail
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          cmake --build "$RUNNER_TEMP/highway" --target fairway_base64_fixture --parallel
+          mkdir -p "$CRITERION_HOME"
+          cargo +stable bench --locked -p fairway-bench-algo --bench base64 -- --noplot 2>&1 |
+            tee "$CRITERION_HOME/run.log"
+          python3 .github/criterion/summarize.py "$RUNNER_TEMP/base64" 'macOS ARM64' Base64 >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload NEON Base64 Criterion results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-base64
+          path: ${{ runner.temp }}/base64/
           if-no-files-found: ignore
       - name: Save Rust compilation cache
         if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-primary-key != '' && steps.rust-cache.outputs.cache-hit != 'true' }}

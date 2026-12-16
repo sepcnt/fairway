@@ -70,6 +70,10 @@ function(fixture target)
   set_target_properties(${target} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endfunction()
 
+read_pinned(contrib/base64/base64_test.cc)
+fragment("std::string ScalarEncode(" "\n}  // namespace" pinned_base64_cases.inc)
+fixture(fairway_base64_fixture STANDALONE SOURCES base64-fixture.cc "${hwy_src}/tests/test_util.cc" LIBS hwy)
+
 read_pinned(contrib/sort/bench_parallel.cc)
 extract("class ThreadPool {" "void BenchParallel() {" pinned_stock_worker.inc)
 read_pinned(contrib/sort/bench_sort.cc)
@@ -347,11 +351,7 @@ if(FAIRWAY_ORIGINAL_ALGO_LIB)
   fragment("struct TestGenerate {" "\n// Zero extra input arrays" pinned_algo_rows_cases.inc)
   fragment("void TestAllGenerate() {" "\nvoid TestAllTransform()" pinned_algo_rows_groups.inc)
   algo_test(algo_rows original-algo-rows.cc)
-  read_pinned(contrib/base64/base64_test.cc)
-  fragment("std::string ScalarEncode(" "\n}  // namespace" pinned_base64_cases.inc)
   algo_test(base64 original-base64.cc)
-
-  fixture(fairway_base64_fixture STANDALONE SOURCES base64-fixture.cc "${hwy_src}/tests/test_util.cc" LIBS hwy)
 
   read_pinned(contrib/thread_pool/thread_pool_test.cc)
   fragment("TEST(ThreadPoolTest, TestCoprime)" "\nclass DoWait" pinned_thread_pool_permutation.inc)

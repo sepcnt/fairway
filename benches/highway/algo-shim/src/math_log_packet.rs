@@ -2,10 +2,10 @@
 
 use core::slice;
 use fairway::math::log::{double, single};
-use fearless_simd::{f32x4, f32x8, f32x16, f64x2, f64x4, f64x8, prelude::*};
+use fearless_simd::{f32x4, f64x2, prelude::*};
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use fearless_simd::{Avx512, Avx512LogReduce};
+use fearless_simd::{Avx512, Avx512LogReduce, f32x8, f32x16, f64x4, f64x8};
 
 #[inline(always)]
 fn load<S: Simd, V: SimdBase<S>>(s: S, input: &[V::Element], pad: V::Element) -> V {
