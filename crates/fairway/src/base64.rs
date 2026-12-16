@@ -112,48 +112,28 @@ mod encode_packets {
     pub(super) fn portable<S: Simd>(s: S, input: &[u8], output: &mut [u8]) -> usize {
         use fearless_simd::{u8x16, u32x4};
 
-        const CONSUMED: usize = 12;
-        const WIDTH: usize = 16;
-        let blocks = input.len() / CONSUMED;
-        let ordinary = (input.len() - WIDTH) / CONSUMED + 1;
         s.vectorize(
             #[inline(always)]
             || {
                 let expand = u8x16::load_array(s, EXPAND);
                 let offsets = u8x16::load_array(s, OFFSETS.map(|delta| delta as u8));
                 let letters = u8x16::splat(s, 13);
-                let (destinations, _) = output.as_chunks_mut::<WIDTH>();
-                let encode = |src: &[u8], layout: u8x16<S>, dst: &mut [u8; WIDTH]| {
+                let (destinations, _) = output.as_chunks_mut::<16>();
+                // Consume four triples per tile. The scalar suffix handles
+                // a last tile without a full-width load and any padding.
+                for (src, dst) in input.windows(16).step_by(12).zip(destinations) {
                     let packed = u8x16::from_slice(s, src)
-                        .swizzle_dyn(layout)
+                        .swizzle_dyn(expand)
                         .bitcast::<u32x4<_>>();
                     let packed = sextets(packed).bitcast::<u8x16<_>>();
                     let class = packed
                         .simd_lt(26u8)
                         .select(letters, packed.saturating_sub(51u8));
                     (packed + offsets.swizzle_dyn(class)).store_slice(dst);
-                };
-                for (src, dst) in input
-                    .windows(WIDTH)
-                    .step_by(CONSUMED)
-                    .zip(destinations.iter_mut())
-                {
-                    encode(src, expand, dst);
-                }
-                if ordinary != blocks {
-                    // Rebase the final full tile onto the last readable
-                    // vector. The fourth byte of each expanded triple is
-                    // ignored by sextets, including the last table selector.
-                    let offset = (WIDTH - CONSUMED - input.len() % CONSUMED) as u8;
-                    encode(
-                        &input[input.len() - WIDTH..],
-                        expand + offset,
-                        &mut destinations[ordinary],
-                    );
                 }
             },
         );
-        blocks * CONSUMED
+        ((input.len() - 16) / 12 + 1) * 12
     }
 }
 

@@ -4,7 +4,7 @@
 #include <cstring>
 #include "hwy/base.h"
 #ifndef HWY_DISABLED_TARGETS
-#define HWY_DISABLED_TARGETS (HWY_NEON | HWY_SVE)
+#define HWY_DISABLED_TARGETS HWY_SVE
 #endif
 
 #undef HWY_TARGET_INCLUDE
@@ -71,6 +71,7 @@ int main(int argc, char** argv) {
   if (argc != 2) return 2;
   const int64_t target = std::strcmp(argv[1], "AVX2") == 0 ? HWY_AVX2 :
       std::strcmp(argv[1], "AVX3_ZEN4") == 0 ? HWY_AVX3_ZEN4 :
+      std::strcmp(argv[1], "NEON") == 0 ? HWY_NEON :
       std::strcmp(argv[1], "NEON_WITHOUT_AES") == 0 ? HWY_NEON_WITHOUT_AES :
       std::strcmp(argv[1], "SVE2") == 0 ? HWY_SVE2 :
       std::strcmp(argv[1], "WASM") == 0 ? HWY_WASM :

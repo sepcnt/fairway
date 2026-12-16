@@ -82,3 +82,27 @@ implement!(double, f64, fairway_math_hyper_packet_f64, run_f64, evaluate_f64; f6
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[path = "math_hyper_native.rs"]
 mod native;
+
+#[cfg(target_arch = "aarch64")]
+mod neon_native {
+    use fearless_simd::{Neon, f32x4, f64x2, prelude::*};
+
+    macro_rules! entries {
+        ($t:ty, $v:ident, $evaluate:ident, $widen:expr; $(($name:ident, $op:literal)),+ $(,)?) => {
+            $(
+                // The fixture selects NEON before returning the measured callback.
+                #[unsafe(no_mangle)]
+                #[target_feature(enable = "neon")]
+                unsafe extern "C" fn $name(x: f64) -> u64 {
+                    let input = $v::splat(Neon::assume_supported(), x as $t);
+                    ($widen)(super::$evaluate::<_, _, $op>(input)[0].to_bits())
+                }
+            )+
+        };
+    }
+
+    entries!(f32, f32x4, evaluate_f32, u64::from;
+        (fairway_hyper_tanh_neon_f32x4, 5), (fairway_hyper_fasttanh_neon_f32x4, 6));
+    entries!(f64, f64x2, evaluate_f64, core::convert::identity;
+        (fairway_hyper_tanh_neon_f64x2, 5), (fairway_hyper_fasttanh_neon_f64x2, 6));
+}

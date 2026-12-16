@@ -152,22 +152,6 @@ macro_rules! log_packets {
             {
                 return log * (x / (y - 1.0));
             }
-            #[cfg(target_arch = "aarch64")]
-            if !FAST
-                && P.len() == 4
-                && V::LEN == 4
-                && matches!(x.token().level(), fearless_simd::Level::Neon(_))
-                && regular_log1p_packet::<S, V>(y)
-            {
-                use fearless_simd::prelude::*;
-                let denominator = y - one;
-                // The accepted packet is finite, positive in 1+x, and
-                // free of zero denominators. Equal numerator and denominator imply a unit correction.
-                if x.simd_eq(denominator).all_true() {
-                    return log;
-                }
-                return log * (x / denominator);
-            }
             finish_log1p::<S, V>(x, y, log)
         }
 

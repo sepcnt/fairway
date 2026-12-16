@@ -16,6 +16,12 @@ case "$family" in
         expected=16
         shim=(benches/highway/algo-shim/src/math_log.rs benches/highway/algo-shim/src/math_log_packet.rs)
         ;;
+    hyper)
+        title=MathHyper
+        filter='^math-hyper-simd/NEON/(Tanh|FastTanh)/(f32x4|f64x2)/(Fairway|Highway)$'
+        expected=8
+        shim=(benches/highway/algo-shim/src/math_hyper.rs benches/highway/algo-shim/src/math_hyper_packet.rs)
+        ;;
     *) echo "Unknown NEON math family: $family" >&2; exit 2 ;;
 esac
 
