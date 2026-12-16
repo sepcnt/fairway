@@ -126,7 +126,7 @@ macro_rules! elements {
                                 && let Some(key) = predicate.equality_key()
                             {
                                 return s.vectorize(#[inline(always)] move || {
-                                    copy_equal32(input, output, key)
+                                    copy_equal(input, output, key)
                                 });
                             }
                             s.vectorize(|| copy_blocks::<S, S::$vector, P, O, { 2048 / size_of::<$ty>() }>(
@@ -135,9 +135,17 @@ macro_rules! elements {
                         }
                         run_blocks(s, input, output, predicate)
                     },
-                    neon => s.vectorize(|| copy_blocks::<
-                        _, <fearless_simd::Neon as Simd>::$vector, _, _, { 2048 / size_of::<$ty>() },
-                    >(s, input, output, predicate)),
+                    neon => {
+                        if size_of::<$ty>() <= 4
+                            && let Some(key) = predicate.equality_key()
+                        {
+                            s.vectorize(#[inline(always)] move || copy_equal(input, output, key))
+                        } else {
+                            s.vectorize(|| copy_blocks::<
+                                _, <fearless_simd::Neon as Simd>::$vector, _, _, { 2048 / size_of::<$ty>() },
+                            >(s, input, output, predicate))
+                        }
+                    },
                     wasm => elements!(@wasm s, input, output, predicate, $ty, $vector),
                     scalar => copy_tail(input, output, &predicate),
                 )
@@ -198,9 +206,9 @@ where
 
 // A matching value is always the same. Count matches first, then fill
 // exactly the requested output prefix without any permutation or scratch copy.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
-fn copy_equal32<T: SimdIntElement, O: CopyOutput<T>>(
+fn copy_equal<T: SimdIntElement, O: CopyOutput<T>>(
     input: &[T],
     output: &mut [O],
     key: T,

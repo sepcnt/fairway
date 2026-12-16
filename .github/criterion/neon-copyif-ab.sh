@@ -2,7 +2,7 @@
 set -euo pipefail
 [[ $(uname -s)-$(uname -m) == Darwin-arm64 ]]
 
-baseline=e5cd07e5f0df980ae4de0369bd5fc2c81f496635
+baseline=601570e4b46567c774abc61abe780cf5b60de600
 candidate=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$baseline" "$candidate"
 source=crates/fairway/src/algo/copy.rs
@@ -20,6 +20,7 @@ export FAIRWAY_BENCH_ISA=NEON
 export FAIRWAY_BENCH_FIXTURE="$RUNNER_TEMP/highway/libfairway_algo_fixture.dylib"
 sha=$(shasum -a 256 "$FAIRWAY_BENCH_FIXTURE")
 printf 'baseline=%s\ncandidate=%s\nfixture=%s\n' "$baseline" "$candidate" "$sha" > "$report/provenance.txt"
+printf 'machine=%s\n' "$(sysctl -n machdep.cpu.brand_string)" >> "$report/provenance.txt"
 
 build() {
     local side=$1 bin
@@ -28,6 +29,7 @@ build() {
     bin=$(jq -er 'select(.executable and .target.name == "algo") | .executable' "$report/$side-build.jsonl")
     test -x "$bin"
     install -m 0755 "$bin" "$binaries/$side"
+    printf '%s_binary_bytes=%s\n' "$side" "$(wc -c < "$bin" | tr -d '[:space:]')" >> "$report/provenance.txt"
 }
 
 git show "$baseline:$source" > "$source"
