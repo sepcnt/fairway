@@ -15,7 +15,7 @@ sort_inputs=(
 small=false large=false micro=false
 if changed "${sort_inputs[@]}"; then small=true; fi
 if changed crates/fairway/src/sort/mod.rs crates/fairway/src/sort/order.rs \
-        crates/fairway/src/sort/vqsort crates/fairway/src/sort/sorting_networks \
+        crates/fairway/src/sort/vqsort crates/fairway/src/sort/sorting_networks.rs \
         crates/fairway/src/sort/traits/lane64.rs crates/fairway/src/sort/traits/mod.rs crates/fairytile \
         benches/sort benches/highway/sort-shim benches/highway/stock-single.cc \
         benches/highway/CMakeLists.txt benches/highway/input.cc upstream/highway upstream/fearless_simd; then

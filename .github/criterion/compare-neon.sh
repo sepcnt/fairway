@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-scope=${1:?expected unique, unique-words, unique-bytes, base64, base64-decode, byte-compress or partition4}
+scope=${1:?expected unique, unique-words, unique-bytes, base64, base64-decode, byte-compress partition4 or sort-leaf32}
 case $scope in
     unique|unique-words|unique-bytes)
         bench=algo
@@ -57,6 +57,16 @@ case $scope in
         filter='^Original-NEON/(Fairway|Highway)/sort/direct/(i32/desc/uniform32|i64/asc/uniform8|f32/asc/uniform32)/1000000$'
         pairs=3
         ;;
+    sort-leaf32)
+        bench=sort
+        source=crates/fairway/src/sort/traits/lane32.rs
+        data_dir=sort
+        report_dir=neon-sort-leaf32-ab
+        title='four-lane Sort leaf'
+        prefix='sort/'
+        filter='^Original-NEON/(Fairway|Highway)/sort/(base/f32/asc/uniform32|direct/(f32/asc/uniform32|i32/desc/uniform32)/1000000)$'
+        pairs=3
+        ;;
     *) echo "Unknown NEON comparison: $1" >&2; exit 1 ;;
 esac
 baseline=${2-}
@@ -65,8 +75,12 @@ if [[ ! $baseline =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$baseline^{commit}"
     baseline=$(git rev-parse HEAD^)
 fi
 git merge-base --is-ancestor "$baseline" "$candidate"
-git diff --quiet HEAD -- "$source"
-if git diff --quiet "$baseline" "$candidate" -- "$source"; then
+sources=("$source")
+if [[ $scope == sort-leaf32 ]]; then
+    sources+=(crates/fairway/src/sort/sorting_networks.rs)
+fi
+git diff --quiet HEAD -- "${sources[@]}"
+if git diff --quiet "$baseline" "$candidate" -- "${sources[@]}"; then
     echo "No $title backend change to compare."
     exit 0
 fi
@@ -114,8 +128,14 @@ if [[ $scope == byte-compress || $scope == partition4 ]]; then
         stock_patch=true
     fi
 else
-    trap 'git show "$candidate:$source" > "$source"' EXIT
-    git show "$baseline:$source" > "$source"
+    install_sources() {
+        local revision=$1 path
+        for path in "${sources[@]}"; do
+            git show "$revision:$path" > "$path"
+        done
+    }
+    trap 'install_sources "$candidate"' EXIT
+    install_sources "$baseline"
 fi
 cargo +stable bench --locked -p "$package" --bench "$bench" --no-run --message-format=json \
     > "$report/baseline-build.jsonl"
@@ -126,7 +146,7 @@ printf 'baseline_binary_bytes=%s\n' "$(stat -f '%z' "$bin")" >> "$report/provena
 test "$(grep -c ': benchmark$' "$CRITERION_HOME/list")" = "$((2 * pairs))"
 "$bin" --bench "$filter" --noplot 2>&1 | tee "$CRITERION_HOME/run.log"
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/criterion python3 - "$report" "$candidate_data" "$bench" "$title" "$prefix" "$pairs" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/criterion python3 - "$report" "$candidate_data" "$bench" "$title" "$prefix" "$pairs" "$scope" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
 import csv
 import sys
 from pathlib import Path
@@ -135,14 +155,19 @@ from statistics import median
 from summarize import BASE64_CASE, CASE, SORT_CASE, measurements
 
 report, candidate = map(Path, sys.argv[1:3])
-bench, title, prefix, pairs = sys.argv[3:]
+bench, title, prefix, pairs, scope = sys.argv[3:]
 pattern = {"algo": CASE, "base64": BASE64_CASE, "sort": SORT_CASE}[bench]
 base = measurements(report / "baseline" / "NEON", pattern)
-new = {
-    key: values
-    for key, values in measurements(candidate, pattern).items()
-    if key in base
-}
+roots = [candidate]
+if scope == "sort-leaf32":
+    roots.append(candidate.parent / "micro" / "NEON")
+new = {}
+for root in roots:
+    for key, values in measurements(root, pattern).items():
+        if key in base:
+            if key in new:
+                raise SystemExit(f"Duplicate candidate workload: {key}")
+            new[key] = values
 if base.keys() != new.keys() or len(base) != int(pairs):
     raise SystemExit(f"The same {pairs} original {title} workloads must be present on both sides.")
 

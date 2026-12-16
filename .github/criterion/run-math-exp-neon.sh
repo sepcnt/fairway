@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+before=${1-}
+if [[ $before =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$before^{commit}" 2>/dev/null &&
+    git diff --quiet "$before" HEAD -- .github/criterion/run-math-exp-neon.sh \
+        benches/algo/benches/math.rs benches/highway/math-exp-fixture.cc benches/highway/original-math-exp.cc \
+        benches/highway/algo-shim/src/math_exp.rs benches/highway/CMakeLists.txt \
+        crates/fairway/src/math/exp upstream/fearless_simd upstream/highway; then
+    echo 'NEON Exp inputs unchanged.'
+    exit 0
+fi
+[[ $(uname -s)-$(uname -m) == Darwin-arm64 ]]
+
+report="$RUNNER_TEMP/math-exp"
+export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+export FAIRWAY_BENCH_ISA=NEON FAIRWAY_MATH_VARIANT=exp-native
+export FAIRWAY_BENCH_FIXTURE="$RUNNER_TEMP/highway/libfairway_math_exp_fixture.dylib"
+export CRITERION_HOME="$report/NEON"
+mkdir -p "$CRITERION_HOME"
+
+cargo +stable build --locked --release -p fairway-highway-algo-shim
+cmake -S benches/highway -B "$RUNNER_TEMP/highway" \
+    -DFAIRWAY_ORIGINAL_ALGO_LIB="$CARGO_TARGET_DIR/release/libfairway_highway_algo_shim.a"
+cmake --build "$RUNNER_TEMP/highway" --target upstream_math_exp_on_fairway fairway_math_exp_fixture --parallel
+"$RUNNER_TEMP/highway/upstream_math_exp_on_fairway" NEON 2>&1 | tee "$report/accuracy.log"
+
+cargo +stable bench --locked -p fairway-bench-algo --bench math --no-run --message-format=json \
+    > "$report/build.jsonl"
+bin=$(jq -er 'select(.executable and .target.name == "math") | .executable' "$report/build.jsonl")
+filter='^math-exp-simd/NEON/(Exp|FastExp)/(f32x4|f64x2)/(Fairway|Highway)$'
+"$bin" --list "$filter" > "$CRITERION_HOME/list"
+test "$(grep -c ': benchmark$' "$CRITERION_HOME/list")" = 8
+"$bin" --bench "$filter" --noplot 2>&1 | tee "$CRITERION_HOME/run.log"
+python3 .github/criterion/summarize.py "$report" 'macOS ARM64' MathExp >> "$GITHUB_STEP_SUMMARY"

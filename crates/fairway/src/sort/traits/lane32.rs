@@ -169,7 +169,7 @@ pub(in crate::sort) fn order_lanes<const FLOAT: bool, const SELECT: bool>(
             true
         },
         portable => {
-            order_with::<_, i32x4<_>, PortableStore, GenericBaseCase, 16, FLOAT, SELECT, false>(s, keys, order, rank);
+            order_with::<_, i32x4<_>, PortableStore, PortableBaseCase32, 16, FLOAT, SELECT, false>(s, keys, order, rank);
             true
         },
         scalar => { let _ = (keys, order, rank); false },
@@ -183,7 +183,7 @@ pub(in crate::sort) fn float_base_case(keys: &mut [i32], order: Order) -> bool {
         s,
         avx512 => float_base_case_with::<_, i32x16<_>, Avx512BaseCase, false>(s, keys, order),
         avx2 => float_base_case_with::<_, i32x8<_>, Avx2BaseCase, true>(s, keys, order),
-        portable => float_base_case_with::<_, i32x4<_>, GenericBaseCase, false>(s, keys, order),
+        portable => float_base_case_with::<_, i32x4<_>, PortableBaseCase32, false>(s, keys, order),
         scalar => { let _ = (keys, order); false },
     )
 }
@@ -380,6 +380,30 @@ impl<S: Simd, V: SimdBase<S, Element = i32>> PartitionStore<S, V> for PortableSt
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 struct Avx2Store<const RAW_FLOAT: bool = false, const STRICT_CUT: bool = false>;
+
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+struct PortableBaseCase32;
+
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+impl<S: Simd> BaseCase<S, i32x4<S>> for PortableBaseCase32 {
+    #[inline(always)]
+    fn sort<const DESC: bool>(s: S, keys: &mut [i32]) {
+        use crate::sort::sorting_networks::base_case;
+        // Four-lane NEON and Wasm use the same capped schedule and fixed
+        // full-row load/store as the four-column x86 base case.
+        match keys.len() {
+            17..=32 => base_case::<_, i32x4<_>, 4, 8, DESC>(s, keys),
+            33..=64 => base_case::<_, i32x4<_>, 4, 16, DESC>(s, keys),
+            _ => <GenericBaseCase as BaseCase<_, i32x4<_>>>::sort::<DESC>(s, keys),
+        }
+    }
+}
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 struct Avx2BaseCase;

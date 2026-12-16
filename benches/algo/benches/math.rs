@@ -58,6 +58,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target = match isa.as_str() {
         "AVX2" => 1 << 9,
         "AVX3_ZEN4" => 1 << 6,
+        "NEON" => 1 << 28,
+        "NEON_WITHOUT_AES" => 1 << 29,
         _ => return Err("not an approved baseline target".into()),
     };
     let path = support::fixture_path(&format!("math_{family}"))?;
