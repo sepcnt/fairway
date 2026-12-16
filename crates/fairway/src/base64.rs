@@ -1,6 +1,10 @@
 //! RFC 4648 Base64, with strict decoding of the standard alphabet.
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const PORTABLE_PACKETS: bool = cfg!(any(
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+));
 
 /// Number of bytes required for padded encoding, or None on overflow.
 pub const fn encoded_size(input_size: usize) -> Option<usize> {
@@ -23,14 +27,7 @@ pub fn encode(input: &[u8], output: &mut [u8]) -> Option<usize> {
     let size = encoded_size(input.len())?;
     let output = output.get_mut(..size)?;
     // The 128-bit path needs less lookahead than the wide x86 tiles.
-    const BULK_MIN: usize = if cfg!(any(
-        all(target_arch = "aarch64", target_endian = "little"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    )) {
-        24
-    } else {
-        64
-    };
+    const BULK_MIN: usize = if PORTABLE_PACKETS { 24 } else { 64 };
     if input.len() < BULK_MIN {
         let (triples, tail) = input.as_chunks::<3>();
         encode_quartets(triples, tail, output);
@@ -258,7 +255,8 @@ pub fn decode(input: &[u8], output: &mut [u8]) -> Option<usize> {
         return None;
     }
     let output = output.get_mut(..input.len() / 4 * 3)?;
-    if input.len() < 64 {
+    const BULK_MIN: usize = if PORTABLE_PACKETS { 32 } else { 64 };
+    if input.len() < BULK_MIN {
         return decode_tail(input, output);
     }
     decode_bulk(input, output)
@@ -271,7 +269,12 @@ fn decode_bulk(input: &[u8], output: &mut [u8]) -> Option<usize> {
         s,
         avx512 => decode_avx512(s, input, output),
         avx2 => decode_avx2(s, input, output),
-        portable => Some(0),
+        portable => {
+            #[cfg(target_endian = "little")]
+            { decode_packets::portable(s, input, output) }
+            #[cfg(target_endian = "big")]
+            { let _ = s; Some(0) }
+        },
         scalar => Some(0),
     )?;
     let written = prefix / 4 * 3;
@@ -379,23 +382,20 @@ fn decode_avx512(s: fearless_simd::Avx512, input: &[u8], output: &mut [u8]) -> O
     )
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn decode_avx2(s: fearless_simd::Avx2, input: &[u8], output: &mut [u8]) -> Option<usize> {
-    use fearless_simd::{i16x16, prelude::*, u8x16, u8x32, u16x16};
-    const PACK: [u8; 32] = {
-        let mut indices = [0; 32];
-        let mut i = 0;
-        while i < 24 {
-            indices[i + (i / 12) * 4] = (i / 3 * 4 + 2 - i % 3) as u8;
-            i += 1;
-        }
-        indices
-    };
+#[cfg(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+mod decode_packets {
+    use super::ALPHABET;
+
     // Upper/lowercase letters share validation classes, but have
     // different decoding offsets. The two punctuation bytes share
     // their high nibble; slash uses offset entry one instead of two.
-    const HIGH: [u8; 16] = [0, 0, 1, 2, 4, 8, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0];
-    const LOW: [u8; 16] = {
+    pub(super) const HIGH: [u8; 16] = [0, 0, 1, 2, 4, 8, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+    pub(super) const LOW: [u8; 16] = {
         let mut masks = [0; 16];
         let mut i = 0;
         while i < ALPHABET.len() {
@@ -405,7 +405,7 @@ fn decode_avx2(s: fearless_simd::Avx2, input: &[u8], output: &mut [u8]) -> Optio
         }
         masks
     };
-    const OFFSETS: [u8; 16] = [
+    pub(super) const OFFSETS: [u8; 16] = [
         0,
         63 - b'/',
         62 - b'+',
@@ -423,6 +423,69 @@ fn decode_avx2(s: fearless_simd::Avx2, input: &[u8], output: &mut [u8]) -> Optio
         0,
         0,
     ];
+
+    #[cfg(any(
+        all(target_arch = "aarch64", target_endian = "little"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    pub(super) fn portable<S: fearless_simd::Simd>(
+        s: S,
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Option<usize> {
+        use fearless_simd::{prelude::*, u8x16, u16x8, u32x4};
+
+        const PACK: [u8; 16] = [2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0, 0, 0, 0];
+        // Leave a padded final quartet for the canonical scalar tail.
+        let unpadded = input.len() - 4 * usize::from(input.last() == Some(&b'='));
+        let size = unpadded / 16 * 16;
+        s.vectorize(
+            #[inline(always)]
+            || {
+                let (encoded, _) = input[..size].as_chunks::<16>();
+                let (decoded, _) = output[..size / 4 * 3].as_chunks_mut::<12>();
+                let high_classes = u8x16::load_array(s, HIGH);
+                let low_classes = u8x16::load_array(s, LOW);
+                let offsets = u8x16::load_array(s, OFFSETS);
+                let pack = u8x16::load_array(s, PACK);
+                let one = u8x16::splat(s, 1);
+                let zero = u8x16::splat(s, 0);
+                for (src, dst) in encoded.iter().zip(decoded) {
+                    let ascii = u8x16::load_array_ref(s, src);
+                    let hi = ascii >> 4u32;
+                    let valid = high_classes.swizzle_dyn(hi) & low_classes.swizzle_dyn(ascii & 15);
+                    if !valid.simd_eq(0).all_false() {
+                        return None;
+                    }
+                    let slash = ascii.simd_eq(b'/').select(one, zero);
+                    let sextets = ascii + offsets.swizzle_dyn(hi - slash);
+                    let halves = sextets.bitcast::<u16x8<_>>();
+                    // Two 12-bit pairs in each word. Shift the high pair
+                    // down and the low pair up; PACK takes only the low 24 bits.
+                    let pairs = (((halves & 63) << 6) | (halves >> 8)).bitcast::<u32x4<_>>();
+                    let words = (pairs << 12) | (pairs >> 16);
+                    let bytes = words.bitcast::<u8x16<_>>().swizzle_dyn(pack);
+                    dst.copy_from_slice(&bytes.as_slice()[..12]);
+                }
+                Some(size)
+            },
+        )
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn decode_avx2(s: fearless_simd::Avx2, input: &[u8], output: &mut [u8]) -> Option<usize> {
+    use decode_packets::{HIGH, LOW, OFFSETS};
+    use fearless_simd::{i16x16, prelude::*, u8x16, u8x32, u16x16};
+    const PACK: [u8; 32] = {
+        let mut indices = [0; 32];
+        let mut i = 0;
+        while i < 24 {
+            indices[i + (i / 12) * 4] = (i / 3 * 4 + 2 - i % 3) as u8;
+            i += 1;
+        }
+        indices
+    };
     let mut size = input.len() / 32 * 32;
     if size == input.len() && input.last() == Some(&b'=') {
         size -= 32;

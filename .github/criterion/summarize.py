@@ -8,13 +8,23 @@ from pathlib import Path
 from statistics import median
 
 EXPECTED_PAIRS = {"copy-if": 3 * 7, "unique": 4 * (6 + 7)}
-CASE = re.compile(r"(algo/(copy-if|unique)/10000/([^/]+)/.+)/(Fairway|Highway)$")
-BASE64_CASE = re.compile(r"(base64/(test-derived)/([^/]+)/.+)/(Fairway|Highway)$")
-BIT_PACK_CASE = re.compile(r"((bit-pack)/([^/]+)/.+)/(Fairway|Highway)$")
+CASE = re.compile(
+    r"(?P<key>algo/(?P<kind>copy-if|unique)/10000/(?P<isa>[^/]+)/.+)/(?P<engine>Fairway|Highway)$"
+)
+BASE64_CASE = re.compile(
+    r"(?P<key>base64/(?P<kind>test-derived)/(?P<isa>[^/]+)/.+)/(?P<engine>Fairway|Highway)$"
+)
+BIT_PACK_CASE = re.compile(
+    r"(?P<key>(?P<kind>bit-pack)/(?P<isa>[^/]+)/.+)/(?P<engine>Fairway|Highway)$"
+)
+SORT_CASE = re.compile(
+    r"Original-(?P<isa>[^/]+)/(?P<engine>Fairway|Highway)/(?P<key>sort/(?P<kind>direct)/.+)$"
+)
 SUITES = {
     "Algo": (CASE, EXPECTED_PAIRS),
     "Base64": (BASE64_CASE, {"test-derived": 5}),
     "BitPack": (BIT_PACK_CASE, {"bit-pack": 4}),
+    "Sort": (SORT_CASE, {"direct": 3}),
 }
 HEADER = (
     "criterion_id",
@@ -34,7 +44,7 @@ def measurements(root, pattern=CASE):
         case = pattern.fullmatch(json.loads(artifact.read_text())["full_id"])
         if case is None:
             raise ValueError(f"Unexpected original Criterion ID: {artifact}")
-        key, kind, isa, engine = case.groups()
+        key, kind, isa, engine = case.group("key", "kind", "isa", "engine")
         if isa != root.name:
             raise ValueError(f"Mixed ISA in {artifact}")
         estimate = json.loads(artifact.with_name("estimates.json").read_text())["mean"]

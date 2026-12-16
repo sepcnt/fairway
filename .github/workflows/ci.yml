@@ -48,7 +48,7 @@ jobs:
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
         env:
           RUST_INPUTS: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/fearless-simd-*.patch') }}
-          HIGHWAY_INPUTS: ${{ hashFiles('benches/highway/CMakeLists.txt', 'benches/highway/**/*.cc', 'benches/highway/**/*.h', 'benches/highway/**/*.hpp') }}
+          HIGHWAY_INPUTS: ${{ hashFiles('benches/highway/CMakeLists.txt', 'benches/highway/**/*.cc', 'benches/highway/**/*.h', 'benches/highway/**/*.hpp', '.github/criterion/run-sort-neon.sh') }}
         run: |
           set -o pipefail
           hash() { python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
@@ -250,6 +250,18 @@ jobs:
           name: criterion-neon-bit-pack
           path: ${{ runner.temp }}/bit-pack/
           if-no-files-found: ignore
+      - name: Original single-thread Sort Criterion on NEON
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-sort-neon.sh "$BEFORE"
+      - name: Upload NEON Sort Criterion results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-sort
+          path: ${{ runner.temp }}/sort/
+          if-no-files-found: ignore
       - name: Save Rust compilation cache
         if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-primary-key != '' && steps.rust-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
@@ -289,15 +301,15 @@ jobs:
           name: criterion-neon-u8-compaction-comparison
           path: ${{ runner.temp }}/neon-u8-compact-ab/
           if-no-files-found: ignore
-      - name: Compare NEON Base64 encode with stock on the same runner
+      - name: Compare NEON Base64 decode with stock on the same runner
         if: ${{ !cancelled() && steps.base64-neon.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/compare-neon.sh base64 "$BEFORE"
-      - name: Upload NEON Base64 encode comparison
+        run: bash .github/criterion/compare-neon.sh base64-decode "$BEFORE"
+      - name: Upload NEON Base64 decode comparison
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: criterion-neon-base64-encode-comparison
-          path: ${{ runner.temp }}/neon-base64-ab/
+          name: criterion-neon-base64-decode-comparison
+          path: ${{ runner.temp }}/neon-base64-decode-ab/
           if-no-files-found: ignore

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-scope=${1:?expected unique, base64 or byte-compress}
+scope=${1:?expected unique, base64, base64-decode or byte-compress}
 case $scope in
     unique)
         bench=algo
@@ -14,16 +14,23 @@ case $scope in
         filter="^${prefix}(random-runs|fixed-runs)/"
         pairs=13
         ;;
-    base64)
+    base64|base64-decode)
         bench=base64
         fixture=base64
         source=crates/fairway/src/base64.rs
         data_dir=base64
-        report_dir=neon-base64-ab
-        title='Base64 encode'
         prefix='base64/test-derived/NEON/'
-        filter="^${prefix}(known-vectors|lengths-0-to-257)/encode/"
-        pairs=2
+        if [[ $scope == base64-decode ]]; then
+            report_dir=neon-base64-decode-ab
+            title='Base64 decode'
+            filter="^${prefix}(known-vectors|lengths-0-to-257|malformed)/decode/"
+            pairs=3
+        else
+            report_dir=neon-base64-ab
+            title='Base64 encode'
+            filter="^${prefix}(known-vectors|lengths-0-to-257)/encode/"
+            pairs=2
+        fi
         ;;
     byte-compress)
         bench=algo
