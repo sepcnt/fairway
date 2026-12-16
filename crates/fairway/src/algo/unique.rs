@@ -30,7 +30,7 @@ pub fn all_unique<T: UniqueElement>(input: &[T]) -> bool {
 }
 
 macro_rules! integers {
-    ($($ty:ty => $vector:ident $(, avx2 = $shift2:literal)? $(, avx512 = $shift512:literal)? $(, neon = $neon:ident)?);+ $(;)?) => {$(
+    ($($ty:ty => $vector:ident $(, avx2 = $shift2:literal)? $(, avx512 = $shift512:tt)? $(, neon = $neon:ident)?);+ $(;)?) => {$(
         impl UniqueElement for $ty {}
         impl sealed::UniqueElement for $ty {
             #[inline]
@@ -77,6 +77,9 @@ macro_rules! integers {
             $s.vectorize(|| unique_shifted::<_, <fearless_simd::Avx2 as Simd>::$vector, $shift>($s, $input))
         }
     };
+    (@target Avx512, $s:ident, $input:ident, $ty:ty, $vector:ident, qwords) => {
+        $s.vectorize(|| unique_avx512_qwords($s, bytemuck::cast_slice_mut($input)))
+    };
     (@target $target:ident, $s:ident, $input:ident, $ty:ty, $vector:ident, $shift:literal) => {
         $s.vectorize(|| unique_shifted::<_, <fearless_simd::$target as Simd>::$vector, $shift>($s, $input))
     };
@@ -98,8 +101,8 @@ integers! {
     u16 => u16s, avx512 = 31, neon = halfwords;
     i32 => i32s, avx2 = 7, neon = words;
     u32 => u32s, avx2 = 7, neon = words;
-    i64 => i64s, avx2 = 3;
-    u64 => u64s, avx2 = 3;
+    i64 => i64s, avx2 = 3, avx512 = qwords;
+    u64 => u64s, avx2 = 3, avx512 = qwords;
 }
 
 #[inline(always)]
@@ -261,6 +264,74 @@ where
         read += width;
     }
     finish_tail(input, read, written, previous[width - 1])
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[inline(always)]
+fn unique_avx512_qwords(s: fearless_simd::Avx512, input: &mut [u64]) -> usize {
+    use fearless_simd::u64x8;
+
+    const LANES: usize = 8;
+    const BLOCK: usize = 4 * LANES;
+    if input.len() <= BLOCK {
+        return unique_vectors::<_, u64x8<_>>(s, input);
+    }
+
+    let first = input[0];
+    let anchor = u64x8::splat(s, first);
+    let (mut read, mut written) = (1, 1);
+    let second = loop {
+        let Some(packet) = input[read..].first_chunk::<LANES>() else {
+            return finish_tail(input, read, written, first);
+        };
+        let row = u64x8::from_slice(s, packet);
+        let different = row.simd_ne(anchor).to_bitmask();
+        if different != 0 {
+            break row[different.trailing_zeros() as usize];
+        }
+        read += LANES;
+    };
+
+    let other = u64x8::splat(s, second);
+    let mut last_a = 1;
+    while let Some(block) = input[read..].first_chunk::<BLOCK>() {
+        let a = u64x8::from_slice(s, &block[..LANES]);
+        let b = u64x8::from_slice(s, &block[LANES..2 * LANES]);
+        let c = u64x8::from_slice(s, &block[2 * LANES..3 * LANES]);
+        let d = u64x8::from_slice(s, &block[3 * LANES..]);
+        let aa = a.simd_eq(anchor);
+        let ba = b.simd_eq(anchor);
+        let ca = c.simd_eq(anchor);
+        let da = d.simd_eq(anchor);
+        if !((aa | a.simd_eq(other))
+            & (ba | b.simd_eq(other))
+            & (ca | c.simd_eq(other))
+            & (da | d.simd_eq(other)))
+        .all_true()
+        {
+            break;
+        }
+        // After proving the block contains only these two values, its run
+        // boundaries are precisely the transitions in their 32-bit bitmap.
+        let bits = (aa.to_bitmask() as u32)
+            | (ba.to_bitmask() as u32) << LANES
+            | (ca.to_bitmask() as u32) << (2 * LANES)
+            | (da.to_bitmask() as u32) << (3 * LANES);
+        written += (bits ^ ((bits << 1) | last_a)).count_ones() as usize;
+        last_a = bits >> (BLOCK - 1);
+        read += BLOCK;
+    }
+    if written != read && written != 1 {
+        let (rows, tail) = input[..written].as_chunks_mut::<LANES>();
+        let pattern = u64x8::from_fn(s, |i| if i % 2 == 0 { first } else { second });
+        for row in rows {
+            pattern.store_slice(row);
+        }
+        tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
+    }
+
+    let previous = u64x8::splat(s, if last_a != 0 { first } else { second });
+    unique_shifted_from::<_, u64x8<_>, { LANES - 1 }>(s, input, read, written, previous)
 }
 
 #[cfg(target_arch = "aarch64")]

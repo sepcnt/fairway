@@ -172,23 +172,38 @@ jobs:
           name: criterion-${{ matrix.artifact }}
           path: ${{ runner.temp }}/criterion/
           if-no-files-found: ignore
-      - name: Validate original Unique on NEON
-        id: neon-unique-validation
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+      - name: Validate original Unique on native SIMD
+        id: unique-validation
+        if: ${{ !cancelled() && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: |
           if [[ $BEFORE =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
-              git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/algo/unique.rs patches/fearless-simd-neon-register-byte-compress.patch; then
-            echo 'NEON Unique backend unchanged.'
+              git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/algo/unique.rs \
+                benches/highway/original-algo-unique.cc patches/fearless-simd-neon-register-byte-compress.patch; then
+            echo 'Unique backend unchanged.'
             exit 0
+          fi
+          target=NEON
+          if [[ $RUNNER_OS == Linux ]]; then
+            target=
+            for isa in AVX3_SPR AVX3_ZEN4; do
+              if [[ -s $RUNNER_TEMP/criterion/$isa/paired.csv ]]; then
+                target=$isa
+                break
+              fi
+            done
+            if [[ -z $target ]]; then
+              echo 'No matching native AVX3 result for the original Unique check.'
+              exit 0
+            fi
           fi
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
           cargo +stable build --locked --release -p fairway-highway-algo-shim
           cmake -S benches/highway -B "$RUNNER_TEMP/highway" \
             -DFAIRWAY_ORIGINAL_ALGO_LIB="$CARGO_TARGET_DIR/release/libfairway_highway_algo_shim.a"
           cmake --build "$RUNNER_TEMP/highway" --target upstream_algo_unique_on_fairway --parallel
-          "$RUNNER_TEMP/highway/upstream_algo_unique_on_fairway" NEON
+          "$RUNNER_TEMP/highway/upstream_algo_unique_on_fairway" "$target"
       - name: Validate original Base64 on NEON
         id: base64-validation
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
@@ -279,7 +294,7 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.cmake-cache.outputs.cache-primary-key }}
       - name: Compare NEON i32 Unique with stock on the same runner
-        if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.neon-unique-validation.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.unique-validation.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/compare-neon.sh unique-words "$BEFORE"
@@ -291,7 +306,7 @@ jobs:
           path: ${{ runner.temp }}/neon-i32-unique-ab/
           if-no-files-found: ignore
       - name: Compare NEON byte compaction with stock on the same runner
-        if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.neon-unique-validation.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.unique-validation.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/compare-neon.sh byte-compress "$BEFORE"

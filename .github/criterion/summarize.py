@@ -18,13 +18,14 @@ BIT_PACK_CASE = re.compile(
     r"(?P<key>(?P<kind>bit-pack)/(?P<isa>[^/]+)/.+)/(?P<engine>Fairway|Highway)$"
 )
 SORT_CASE = re.compile(
-    r"Original-(?P<isa>[^/]+)/(?P<engine>Fairway|Highway)/(?P<key>sort/(?P<kind>direct)/.+)$"
+    r"Original-(?P<isa>[^/]+)/(?P<engine>Fairway|Highway)/(?P<key>sort/(?P<kind>direct|parallel)/.+)$"
 )
 SUITES = {
     "Algo": (CASE, EXPECTED_PAIRS),
     "Base64": (BASE64_CASE, {"test-derived": 5}),
     "BitPack": (BIT_PACK_CASE, {"bit-pack": 4}),
     "Sort": (SORT_CASE, {"direct": 3}),
+    "LargeSort": (SORT_CASE, {"parallel": 1}),
 }
 HEADER = (
     "criterion_id",
