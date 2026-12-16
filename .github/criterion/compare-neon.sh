@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-scope=${1:?expected unique, unique-words, unique-bytes, base64, base64-decode, byte-compress partition4 or sort-leaf32}
+scope=${1:?expected unique, unique-words, unique-bytes, base64, base64-decode, byte-compress partition4, sort-leaf32 or exp-f64}
 case $scope in
     unique|unique-words|unique-bytes)
         bench=algo
@@ -67,6 +67,17 @@ case $scope in
         filter='^Original-NEON/(Fairway|Highway)/sort/(base/f32/asc/uniform32|direct/(f32/asc/uniform32|i32/desc/uniform32)/1000000)$'
         pairs=3
         ;;
+    exp-f64)
+        bench=math
+        fixture=math_exp
+        source=crates/fairway/src/math/exp/packet.rs
+        data_dir=math-exp
+        report_dir=neon-exp-f64-ab
+        title='ordinary f64 Exp'
+        prefix='math-exp-simd/NEON/'
+        filter='^math-exp-simd/NEON/Exp/f64x2/(Fairway|Highway)$'
+        pairs=1
+        ;;
     *) echo "Unknown NEON comparison: $1" >&2; exit 1 ;;
 esac
 baseline=${2-}
@@ -97,18 +108,24 @@ else
     package=fairway-bench-algo
     export FAIRWAY_BENCH_FIXTURE="$RUNNER_TEMP/highway/libfairway_${fixture}_fixture.dylib"
 fi
+if [[ $bench == math ]]; then
+    export FAIRWAY_MATH_VARIANT=exp-native
+fi
 export CRITERION_HOME="$report/baseline/NEON"
 test -d "$candidate_data"
 mkdir -p "$CRITERION_HOME"
 printf 'baseline=%s\ncandidate=%s\nmodel=%s\n' "$baseline" "$candidate" \
     "$(sysctl -n machdep.cpu.brand_string)" > "$report/provenance.txt"
 candidate_bin=$(sed -nE "s/^ +Running benches\\/${bench}\\.rs \\((.*)\\)$/\\1/p" "$candidate_data/run.log")
-if [[ $bench == sort ]]; then
+if [[ $bench == sort || $bench == math ]]; then
     candidate_bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' \
         "$RUNNER_TEMP/$data_dir/build.jsonl")
 fi
 if [[ -f $candidate_bin ]]; then
     printf 'candidate_binary_bytes=%s\n' "$(stat -f '%z' "$candidate_bin")" >> "$report/provenance.txt"
+fi
+if [[ $bench == math ]]; then
+    printf 'candidate_fixture_bytes=%s\n' "$(stat -f '%z' "$FAIRWAY_BENCH_FIXTURE")" >> "$report/provenance.txt"
 fi
 
 if [[ $scope == byte-compress || $scope == partition4 ]]; then
@@ -137,9 +154,18 @@ else
     trap 'install_sources "$candidate"' EXIT
     install_sources "$baseline"
 fi
-cargo +stable bench --locked -p "$package" --bench "$bench" --no-run --message-format=json \
-    > "$report/baseline-build.jsonl"
-bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' "$report/baseline-build.jsonl")
+if [[ $bench == math ]]; then
+    export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+    # Only the native dylib implementation changes; reuse the same Criterion executable.
+    cargo +stable build --locked --release -p fairway-highway-algo-shim
+    cmake --build "$RUNNER_TEMP/highway" --target fairway_math_exp_fixture --parallel
+    bin=$candidate_bin
+    printf 'baseline_fixture_bytes=%s\n' "$(stat -f '%z' "$FAIRWAY_BENCH_FIXTURE")" >> "$report/provenance.txt"
+else
+    cargo +stable bench --locked -p "$package" --bench "$bench" --no-run --message-format=json \
+        > "$report/baseline-build.jsonl"
+    bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' "$report/baseline-build.jsonl")
+fi
 test -x "$bin"
 printf 'baseline_binary_bytes=%s\n' "$(stat -f '%z' "$bin")" >> "$report/provenance.txt"
 "$bin" --list "$filter" > "$CRITERION_HOME/list"
@@ -152,11 +178,12 @@ import sys
 from pathlib import Path
 from statistics import median
 
-from summarize import BASE64_CASE, CASE, SORT_CASE, measurements
+from summarize import BASE64_CASE, CASE, MATH_EXP_CASE, SORT_CASE, measurements
 
 report, candidate = map(Path, sys.argv[1:3])
 bench, title, prefix, pairs, scope = sys.argv[3:]
-pattern = {"algo": CASE, "base64": BASE64_CASE, "sort": SORT_CASE}[bench]
+pattern = {"algo": CASE, "base64": BASE64_CASE, "math": MATH_EXP_CASE, "sort": SORT_CASE}[bench]
+unit, scale = ("ns", 1) if bench == "math" else ("ms", 1e6)
 base = measurements(report / "baseline" / "NEON", pattern)
 roots = [candidate]
 if scope == "sort-leaf32":
@@ -195,7 +222,7 @@ with (report / "paired.csv").open("w", newline="") as output:
         ratios.append((raw, relative, normalized))
         writer.writerow((key, *f0, *h0, *f1, *h1, raw, relative, normalized))
         label = key.removeprefix(prefix)
-        print(f"| {label} | {f0[0] / 1e6:.3f} → {f1[0] / 1e6:.3f} ms | {relative:.3f}× | {normalized - 1:+.1%} |")
+        print(f"| {label} | {f0[0] / scale:.3f} → {f1[0] / scale:.3f} {unit} | {relative:.3f}× | {normalized - 1:+.1%} |")
 raw, relative, normalized = map(median, zip(*ratios))
 print(f"\nMedian Fairway change {raw - 1:+.1%}; candidate {relative:.3f}× Highway; normalized change {normalized - 1:+.1%}.")
 PY

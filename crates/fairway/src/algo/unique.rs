@@ -409,10 +409,11 @@ fn unique_neon_bytes(s: fearless_simd::Neon, input: &mut [u8]) -> usize {
 #[inline(always)]
 fn unique_neon_halfwords<V>(s: fearless_simd::Neon, input: &mut [V::Element]) -> usize
 where
-    V: SimdBase<fearless_simd::Neon>,
-    V::Element: Eq,
+    V: SimdInt<fearless_simd::Neon>,
+    V::Element: From<u8> + Into<i32>,
 {
     const LANES: usize = 8;
+    const BLOCK: usize = 4 * LANES;
     let (mut read, mut written) = (1, 1);
     let first = input[0];
     let anchor = V::splat(s, first);
@@ -434,15 +435,26 @@ where
     // For any prefix containing only those two values, counting transitions
     // is enough: the surviving runs alternate, even when run lengths vary.
     let other = V::splat(s, second);
-    while input.len() - read >= LANES {
-        let row = V::from_slice(s, &input[read..read + LANES]);
-        if !(row.simd_eq(anchor) | row.simd_eq(other)).all_true() {
+    let one = V::splat(s, 1u8.into());
+    let zero = V::splat(s, 0u8.into());
+    let binary = |row: V| row.simd_eq(anchor) | row.simd_eq(other);
+    let heads = |row: V, before: V| row.simd_ne(before.slide::<{ LANES - 1 }>(row));
+    while let Some(block) = input[read..].first_chunk::<BLOCK>() {
+        let a = V::from_slice(s, &block[..LANES]);
+        let b = V::from_slice(s, &block[LANES..2 * LANES]);
+        let c = V::from_slice(s, &block[2 * LANES..3 * LANES]);
+        let d = V::from_slice(s, &block[3 * LANES..]);
+        if !(binary(a) & binary(b) & binary(c) & binary(d)).all_true() {
             break;
         }
-        let heads = row.simd_ne(previous.slide::<{ LANES - 1 }>(row));
-        written += heads.to_bitmask().count_ones() as usize;
-        previous = row;
-        read += LANES;
+        // Sum the run boundaries in the vector registers; every lane
+        // contributes at most four counts, regardless of the key values.
+        let ab = heads(a, previous).select(one, zero) + heads(b, a).select(one, zero);
+        let cd = heads(c, b).select(one, zero) + heads(d, c).select(one, zero);
+        let count: i32 = (ab + cd).reduce_sum().into();
+        written += count as usize;
+        previous = d;
+        read += BLOCK;
     }
     if written != read && written != 1 {
         let (rows, tail) = input[..written].as_chunks_mut::<LANES>();

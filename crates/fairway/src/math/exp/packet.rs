@@ -36,7 +36,10 @@ macro_rules! packet {
                 cfg!(any(target_arch = "x86", target_arch = "x86_64"))
                     && V::LEN * size_of::<$t>() == 32
             } else {
-                COEFFICIENTS.len() == 6 || (COEFFICIENTS.len() == 11 && V::LEN == 4)
+                // The normal-range exponent reconstruction only uses SIMD
+                // integer bits; the two-lane NEON f64 packet can use it too.
+                let neon_f64 = cfg!(target_arch = "aarch64") && V::LEN == 2;
+                COEFFICIENTS.len() == 6 || (COEFFICIENTS.len() == 11 && (V::LEN == 4 || neon_f64))
             };
             if SUBNORMALS && direct_normal_scale {
                 // The binary reducer's q was already rounded. Adding the

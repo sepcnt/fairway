@@ -161,3 +161,50 @@ implement!(double, f64, fairway_math_log_packet_f64, evaluate_f64, apply_f64, na
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[path = "math_log_native.rs"]
 mod native;
+
+#[cfg(target_arch = "aarch64")]
+mod neon_native {
+    use fearless_simd::{Neon, f32x4, f64x2, prelude::*};
+
+    macro_rules! entries {
+        ($t:ty, $v:ident, $evaluate:ident, $widen:expr; $(($name:ident, $op:literal)),+ $(,)?) => {
+            $(
+                // The fixture selects NEON before returning the measured callback.
+                #[unsafe(no_mangle)]
+                #[target_feature(enable = "neon")]
+                unsafe extern "C" fn $name(x: f64) -> u64 {
+                    let input = $v::splat(Neon::assume_supported(), x as $t);
+                    ($widen)(super::$evaluate::<_, _, $op>(input)[0].to_bits())
+                }
+            )+
+        };
+    }
+
+    entries!(f32, f32x4, evaluate_f32, u64::from;
+        (fairway_log_ln_neon_f32x4, 0),
+        (fairway_log_log2_neon_f32x4, 1),
+        (fairway_log_log10_neon_f32x4, 2),
+        (fairway_log_log1p_neon_f32x4, 3),
+        (fairway_log_fastln_neon_f32x4, 4),
+        (fairway_log_fastlog2_neon_f32x4, 5),
+        (fairway_log_fastlog10_neon_f32x4, 6),
+        (fairway_log_fastlog1p_neon_f32x4, 7),
+        (fairway_log_fastlnnormal_neon_f32x4, 8),
+        (fairway_log_fastlog2normal_neon_f32x4, 9),
+        (fairway_log_fastlog10normal_neon_f32x4, 10),
+        (fairway_log_fastlog1pnormal_neon_f32x4, 11));
+
+    entries!(f64, f64x2, evaluate_f64, core::convert::identity;
+        (fairway_log_ln_neon_f64x2, 0),
+        (fairway_log_log2_neon_f64x2, 1),
+        (fairway_log_log10_neon_f64x2, 2),
+        (fairway_log_log1p_neon_f64x2, 3),
+        (fairway_log_fastln_neon_f64x2, 4),
+        (fairway_log_fastlog2_neon_f64x2, 5),
+        (fairway_log_fastlog10_neon_f64x2, 6),
+        (fairway_log_fastlog1p_neon_f64x2, 7),
+        (fairway_log_fastlnnormal_neon_f64x2, 8),
+        (fairway_log_fastlog2normal_neon_f64x2, 9),
+        (fairway_log_fastlog10normal_neon_f64x2, 10),
+        (fairway_log_fastlog1pnormal_neon_f64x2, 11));
+}

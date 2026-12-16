@@ -151,16 +151,29 @@ jobs:
             ccache --show-stats
           fi
       - name: Original Exp accuracy and Criterion on NEON
+        id: exp-neon
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/run-math-exp-neon.sh "$BEFORE"
+        run: bash .github/criterion/run-math-neon.sh exp "$BEFORE"
       - name: Upload NEON Exp original results
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: criterion-neon-exp
           path: ${{ runner.temp }}/math-exp/
+          if-no-files-found: ignore
+      - name: Original Log accuracy and Criterion on NEON
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-math-neon.sh log "$BEFORE"
+      - name: Upload NEON Log original results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-log
+          path: ${{ runner.temp }}/math-log/
           if-no-files-found: ignore
       - name: Original Criterion on NEON
         id: neon
@@ -305,17 +318,17 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.cmake-cache.outputs.cache-primary-key }}
-      - name: Compare NEON u8 Unique with stock on the same runner
+      - name: Compare NEON i16 Unique with stock on the same runner
         if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.unique-validation.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/compare-neon.sh unique-bytes "$BEFORE"
-      - name: Upload NEON u8 Unique comparison
+        run: bash .github/criterion/compare-neon.sh unique "$BEFORE"
+      - name: Upload NEON i16 Unique comparison
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: criterion-neon-u8-unique-comparison
-          path: ${{ runner.temp }}/neon-u8-unique-ab/
+          name: criterion-neon-i16-unique-comparison
+          path: ${{ runner.temp }}/neon-unique-ab/
           if-no-files-found: ignore
       - name: Compare NEON byte compaction with stock on the same runner
         if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.unique-validation.outcome == 'success' }}
@@ -364,4 +377,16 @@ jobs:
         with:
           name: criterion-neon-base64-decode-comparison
           path: ${{ runner.temp }}/neon-base64-decode-ab/
+          if-no-files-found: ignore
+      - name: Compare NEON f64 Exp with stock on the same runner
+        if: ${{ !cancelled() && steps.exp-neon.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/compare-neon.sh exp-f64 "$BEFORE"
+      - name: Upload NEON f64 Exp comparison
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-exp-f64-comparison
+          path: ${{ runner.temp }}/neon-exp-f64-ab/
           if-no-files-found: ignore

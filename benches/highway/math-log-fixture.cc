@@ -28,6 +28,11 @@ bool fairway_math_native_supported(bool);
   uint64_t fairway_log_##OP##_z4_f64x2(double); \
   uint64_t fairway_log_##OP##_z4_f64x4(double); \
   uint64_t fairway_log_##OP##_z4_f64x8(double);
+#elif HWY_ARCH_ARM_A64
+bool fairway_math_native_neon_supported();
+#define FW_SHAPE(OP, NAME, ID) \
+  uint64_t fairway_log_##OP##_neon_f32x4(double); \
+  uint64_t fairway_log_##OP##_neon_f64x2(double);
 #endif
 
 }
@@ -60,7 +65,7 @@ namespace hn = hwy::HWY_NAMESPACE;
   V(fastlog2normal, FastLog2PositiveNormal, 9) \
   V(fastlog10normal, FastLog10PositiveNormal, 10) \
   V(fastlog1pnormal, FastLog1pPositiveNormal, 11)
-#if HWY_ARCH_X86
+#if HWY_ARCH_X86 || HWY_ARCH_ARM_A64
 extern "C" {
 FAIRWAY_LOG_OPS(FW_SHAPE)
 }
@@ -74,7 +79,8 @@ enum {
 
 template <class D, unsigned Op>
 uint64_t NativeLog(D d, double val) {
-#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4
+#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4 || \
+    (HWY_ARCH_ARM_A64 && (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES))
 #define FW_NATIVE_CALL(ISA, SHAPE) \
   if constexpr (Op == 0) return fairway_log_ln_##ISA##_##SHAPE(val); \
   else if constexpr (Op == 1) return fairway_log_log2_##ISA##_##SHAPE(val); \
@@ -88,7 +94,14 @@ uint64_t NativeLog(D d, double val) {
   else if constexpr (Op == 9) return fairway_log_fastlog2normal_##ISA##_##SHAPE(val); \
   else if constexpr (Op == 10) return fairway_log_fastlog10normal_##ISA##_##SHAPE(val); \
   else if constexpr (Op == 11) return fairway_log_fastlog1pnormal_##ISA##_##SHAPE(val);
-#if HWY_TARGET == HWY_AVX2
+#if HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES
+  (void)d;
+  if constexpr (sizeof(TFromD<D>) == 4) {
+    FW_NATIVE_CALL(neon, f32x4);
+  } else {
+    FW_NATIVE_CALL(neon, f64x2);
+  }
+#elif HWY_TARGET == HWY_AVX2
   if constexpr (sizeof(TFromD<D>) == 4) {
     if (Lanes(d) <= 4) {
       FW_NATIVE_CALL(a2, f32x4);
@@ -135,7 +148,7 @@ uint64_t NativeLog(D d, double val) {
   (void)d;
   (void)val;
 #endif
-  return 0;  // never exposed to the allowed AVX2 / AVX3_ZEN4 caller
+  return 0;  // Not exposed on unsupported native targets.
 }
 
 #define DEFINE_MATH_BENCH(NAME, FUNC, MAP)                                   \
@@ -166,9 +179,16 @@ uint64_t NativeLog(D d, double val) {
 struct EnumerateLogs {
   template <class T, class D>
   void operator()(T, D d) {
+#if HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES
+    // The NEON callbacks use one full 128-bit packet, not the partial shapes.
+    const bool native_shape = sizeof(T) * Lanes(d) == 16;
+#else
+    const bool native_shape = true;
+#endif
 #define FW_EMIT(Op, Name, Id)                                                     \
     Emit({#Name, uint32_t(sizeof(T) * 8), uint32_t(Lanes(d)),                    \
-          &Call##Name##Input<D, 0>, &Call##Name##Input<D, 1>, &Call##Name##Input<D, 2>});
+          &Call##Name##Input<D, 0>, &Call##Name##Input<D, 1>,                   \
+          native_shape ? &Call##Name##Input<D, 2> : nullptr});
     FAIRWAY_LOG_OPS(FW_EMIT)
 #undef FW_EMIT
   }
@@ -199,6 +219,11 @@ extern "C" bool fairway_math_log_enumerate(int64_t target, bool native,
                                            MathLogEmit emit, void* context) {
 #if HWY_ARCH_X86
   if (native && !fairway_math_native_supported(target == HWY_AVX3_ZEN4)) return false;
+#elif HWY_ARCH_ARM_A64
+  if (native && ((target != HWY_NEON && target != HWY_NEON_WITHOUT_AES) ||
+                 !fairway_math_native_neon_supported())) {
+    return false;
+  }
 #else
   if (native) return false;
 #endif
