@@ -28,39 +28,9 @@ pub(in crate::sort) fn partition_f32(keys: &mut [i32], pivot: i32, order: Order)
         s,
         avx512 => partition_lanes::<_, i32x16<_>, Avx512Store<true>, 64>(s, keys, pivot, order),
         avx2 => partition_lanes::<_, i32x8<_>, Avx2Store<true>, 32>(s, keys, pivot, order),
-        portable => partition_float_with::<_, i32x4<_>, PortableStore, 16>(s, keys, pivot, order),
+        portable => partition_lanes::<_, i32x4<_>, PortableStore<true>, 16>(s, keys, pivot, order),
         scalar => { let _ = (keys, pivot, order); None },
     )
-}
-
-#[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
-fn partition_float_with<
-    S: Simd,
-    V: SimdInt<S, Element = i32>,
-    P: PartitionStore<S, V>,
-    const BLOCK: usize,
->(
-    s: S,
-    keys: &mut [i32],
-    pivot: i32,
-    order: Order,
-) -> Option<usize> {
-    if keys.len() < 2 * BLOCK {
-        return None;
-    }
-    s.vectorize(#[inline(always)] || {
-        let (numeric, encoded) = prepare_float_words::<S, V>(s, keys);
-        let live = &mut keys[..numeric];
-        let boundary = (numeric >= 2 * BLOCK).then(|| {
-            crate::sort::order::with_order!(order, DESC => {
-                // Both signed zeros compare equal and must be left of the boundary.
-                let pivot = if pivot & i32::MAX == 0 { if DESC { -1 } else { 0 } } else { ordered_bits(pivot) };
-                partition::<S, V, P, BLOCK, DESC>(s, live, pivot)
-            })
-        });
-        if encoded { decode_floats::<S, V>(s, live); }
-        boundary
-    })
 }
 
 pub(in crate::sort) fn partition_i32(keys: &mut [i32], pivot: i32, order: Order) -> Option<usize> {
@@ -369,11 +339,40 @@ fn decode_floats<S: Simd, V: SimdInt<S, Element = i32>>(s: S, words: &mut [i32])
 }
 
 #[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
-struct PortableStore;
+struct PortableStore<const RAW_FLOAT: bool = false>;
 #[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
-impl<S: Simd, V: SimdBase<S, Element = i32>> PartitionStore<S, V> for PortableStore {
+impl<S: Simd, const RAW_FLOAT: bool> PartitionStore<S, i32x4<S>> for PortableStore<RAW_FLOAT> {
     #[inline(always)]
-    fn pack(block: V, mask: V::Mask) -> (V, usize) {
+    fn on_left<const DESC: bool>(
+        block: i32x4<S>,
+        pivot: i32x4<S>,
+    ) -> <i32x4<S> as SimdBase<S>>::Mask {
+        if RAW_FLOAT {
+            let a = block.bitcast::<fearless_simd::f32x4<_>>();
+            let b = pivot.bitcast::<fearless_simd::f32x4<_>>();
+            if DESC { a.simd_ge(b) } else { a.simd_le(b) }
+        } else if DESC {
+            block.simd_ge(pivot)
+        } else {
+            block.simd_le(pivot)
+        }
+    }
+
+    #[inline(always)]
+    fn on_left_scalar<const DESC: bool>(key: i32, pivot: i32) -> bool {
+        if RAW_FLOAT {
+            let a = f32::from_bits(key as u32);
+            let b = f32::from_bits(pivot as u32);
+            if DESC { a >= b } else { a <= b }
+        } else if DESC {
+            key >= pivot
+        } else {
+            key <= pivot
+        }
+    }
+
+    #[inline(always)]
+    fn pack(block: i32x4<S>, mask: <i32x4<S> as SimdBase<S>>::Mask) -> (i32x4<S>, usize) {
         block.partition(mask)
     }
 }

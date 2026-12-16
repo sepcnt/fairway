@@ -164,6 +164,7 @@ jobs:
           path: ${{ runner.temp }}/math-exp/
           if-no-files-found: ignore
       - name: Original Log accuracy and Criterion on NEON
+        id: log-neon
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
@@ -354,17 +355,17 @@ jobs:
           name: criterion-neon-sort-partition-comparison
           path: ${{ runner.temp }}/neon-sort-partition-ab/
           if-no-files-found: ignore
-      - name: Compare NEON Sort leaves with stock on the same runner
+      - name: Compare NEON raw f32 partition with stock on the same runner
         if: ${{ !cancelled() && steps.sort-neon.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/compare-neon.sh sort-leaf32 "$BEFORE"
-      - name: Upload NEON Sort leaf comparison
+        run: bash .github/criterion/compare-neon.sh sort-f32-partition "$BEFORE"
+      - name: Upload NEON raw f32 partition comparison
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: criterion-neon-sort-leaf32-comparison
-          path: ${{ runner.temp }}/neon-sort-leaf32-ab/
+          name: criterion-neon-sort-raw-f32-comparison
+          path: ${{ runner.temp }}/neon-sort-f32-partition-ab/
           if-no-files-found: ignore
       - name: Compare NEON Base64 decode with stock on the same runner
         if: ${{ !cancelled() && steps.base64-neon.outcome == 'success' }}
@@ -378,15 +379,15 @@ jobs:
           name: criterion-neon-base64-decode-comparison
           path: ${{ runner.temp }}/neon-base64-decode-ab/
           if-no-files-found: ignore
-      - name: Compare NEON f64 Exp with stock on the same runner
-        if: ${{ !cancelled() && steps.exp-neon.outcome == 'success' }}
+      - name: Compare NEON FastLog with stock on the same runner
+        if: ${{ !cancelled() && steps.log-neon.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/compare-neon.sh exp-f64 "$BEFORE"
-      - name: Upload NEON f64 Exp comparison
+        run: bash .github/criterion/compare-neon.sh log-fast "$BEFORE"
+      - name: Upload NEON FastLog comparison
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: criterion-neon-exp-f64-comparison
-          path: ${{ runner.temp }}/neon-exp-f64-ab/
+          name: criterion-neon-fast-log-comparison
+          path: ${{ runner.temp }}/neon-fast-log-ab/
           if-no-files-found: ignore

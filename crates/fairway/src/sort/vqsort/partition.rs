@@ -267,6 +267,11 @@ pub(in crate::sort) trait PartitionStore<S: Simd, V: SimdBase<S, Element: KeyLan
     }
 
     #[inline(always)]
+    fn on_left_scalar<const DESC: bool>(key: V::Element, pivot: V::Element) -> bool {
+        if DESC { key >= pivot } else { key <= pivot }
+    }
+
+    #[inline(always)]
     fn write(block: V, mask: V::Mask, left: &mut [V::Element], right: &mut [V::Element]) -> usize {
         let (packed, count) = Self::pack(block, mask);
         packed.store_slice(left);
@@ -293,7 +298,7 @@ pub(in crate::sort) trait PartitionStore<S: Simd, V: SimdBase<S, Element: KeyLan
         // The two saved banks still leave space at both ends. Commit only
         // the matching frontier; the other copy will be overwritten.
         for &key in rows.remainder() {
-            let left = if DESC { key >= pivot } else { key <= pivot };
+            let left = Self::on_left_scalar::<DESC>(key, pivot);
             keys[window.write_left] = key;
             keys[window.write_right - 1] = key;
             window.write_left += usize::from(left);

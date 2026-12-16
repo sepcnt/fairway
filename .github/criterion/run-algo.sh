@@ -40,6 +40,20 @@ if [[ $suite != native-avx3 ]]; then
     exit
 fi
 
+# Every pinned AVX3 tier requires these Linux-visible CPU features. A
+# reported absence is decisive; otherwise keep the exact two-engine probe.
+if [[ -r /proc/cpuinfo ]]; then
+    cpu_flags=$(awk '/^flags[[:space:]]*:/ { sub(/^[^:]*:/, ""); printf "%s ", $0 }' /proc/cpuinfo)
+    if [[ -n $cpu_flags ]]; then
+        for flag in avx512f avx512bw avx512cd avx512dq avx512vl; do
+            if [[ " $cpu_flags " != *" $flag "* ]]; then
+                echo "No exact native AVX3 target: runner does not expose $flag." | tee "$report/avx3-skipped.txt"
+                exit 0
+            fi
+        done
+    fi
+fi
+
 # Both implementations must admit the requested ISA. Do not report the
 # AVX2 fallback as AVX3 if the GitHub-hosted CPU lacks native support.
 targets=(AVX3_SPR AVX3_ZEN4 AVX3_DL AVX3)

@@ -67,6 +67,27 @@ case $scope in
         filter='^Original-NEON/(Fairway|Highway)/sort/(base/f32/asc/uniform32|direct/(f32/asc/uniform32|i32/desc/uniform32)/1000000)$'
         pairs=3
         ;;
+    sort-f32-partition)
+        bench=sort
+        source=crates/fairway/src/sort/traits/lane32.rs
+        data_dir=sort/micro
+        report_dir=neon-sort-f32-partition-ab
+        title='raw f32 Sort partition'
+        prefix='sort/partition/'
+        filter='^Original-NEON/(Fairway|Highway)/sort/partition/f32/desc/uniform8$'
+        pairs=1
+        ;;
+    log-fast)
+        bench=math
+        fixture=math_log
+        source=crates/fairway/src/math/log/packet.rs
+        data_dir=math-log
+        report_dir=neon-fast-log-ab
+        title='FastLog'
+        prefix='math-log-simd/NEON/'
+        filter='^math-log-simd/NEON/FastLog/(f32x4|f64x2)/(Fairway|Highway)$'
+        pairs=2
+        ;;
     exp-f64)
         bench=math
         fixture=math_exp
@@ -89,6 +110,8 @@ git merge-base --is-ancestor "$baseline" "$candidate"
 sources=("$source")
 if [[ $scope == sort-leaf32 ]]; then
     sources+=(crates/fairway/src/sort/sorting_networks.rs)
+elif [[ $scope == sort-f32-partition ]]; then
+    sources+=(crates/fairway/src/sort/vqsort/partition.rs)
 fi
 git diff --quiet HEAD -- "${sources[@]}"
 if git diff --quiet "$baseline" "$candidate" -- "${sources[@]}"; then
@@ -109,7 +132,7 @@ else
     export FAIRWAY_BENCH_FIXTURE="$RUNNER_TEMP/highway/libfairway_${fixture}_fixture.dylib"
 fi
 if [[ $bench == math ]]; then
-    export FAIRWAY_MATH_VARIANT=exp-native
+    export FAIRWAY_MATH_VARIANT="${fixture#math_}-native"
 fi
 export CRITERION_HOME="$report/baseline/NEON"
 test -d "$candidate_data"
@@ -119,7 +142,7 @@ printf 'baseline=%s\ncandidate=%s\nmodel=%s\n' "$baseline" "$candidate" \
 candidate_bin=$(sed -nE "s/^ +Running benches\\/${bench}\\.rs \\((.*)\\)$/\\1/p" "$candidate_data/run.log")
 if [[ $bench == sort || $bench == math ]]; then
     candidate_bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' \
-        "$RUNNER_TEMP/$data_dir/build.jsonl")
+        "$RUNNER_TEMP/${data_dir%%/*}/build.jsonl")
 fi
 if [[ -f $candidate_bin ]]; then
     printf 'candidate_binary_bytes=%s\n' "$(stat -f '%z' "$candidate_bin")" >> "$report/provenance.txt"
@@ -158,7 +181,7 @@ if [[ $bench == math ]]; then
     export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
     # Only the native dylib implementation changes; reuse the same Criterion executable.
     cargo +stable build --locked --release -p fairway-highway-algo-shim
-    cmake --build "$RUNNER_TEMP/highway" --target fairway_math_exp_fixture --parallel
+    cmake --build "$RUNNER_TEMP/highway" --target "fairway_${fixture}_fixture" --parallel
     bin=$candidate_bin
     printf 'baseline_fixture_bytes=%s\n' "$(stat -f '%z' "$FAIRWAY_BENCH_FIXTURE")" >> "$report/provenance.txt"
 else
@@ -178,11 +201,12 @@ import sys
 from pathlib import Path
 from statistics import median
 
-from summarize import BASE64_CASE, CASE, MATH_EXP_CASE, SORT_CASE, measurements
+from summarize import BASE64_CASE, CASE, MATH_EXP_CASE, MATH_LOG_CASE, SORT_CASE, measurements
 
 report, candidate = map(Path, sys.argv[1:3])
 bench, title, prefix, pairs, scope = sys.argv[3:]
-pattern = {"algo": CASE, "base64": BASE64_CASE, "math": MATH_EXP_CASE, "sort": SORT_CASE}[bench]
+math_pattern = MATH_LOG_CASE if scope == "log-fast" else MATH_EXP_CASE
+pattern = {"algo": CASE, "base64": BASE64_CASE, "math": math_pattern, "sort": SORT_CASE}[bench]
 unit, scale = ("ns", 1) if bench == "math" else ("ms", 1e6)
 base = measurements(report / "baseline" / "NEON", pattern)
 roots = [candidate]
