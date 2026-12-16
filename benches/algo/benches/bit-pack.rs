@@ -143,6 +143,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("AVX2", Tier::Avx2(_)) => 1 << 9,
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         ("AVX3_ZEN4", Tier::Avx512(_)) => 1 << 6,
+        #[cfg(target_arch = "aarch64")]
+        ("NEON", Tier::Neon(_)) => 1 << 28,
         _ => return Err("requested Highway ISA does not match Fairway build/host".into()),
     };
     // SAFETY: the provided file must be this workspace's paired fixture.

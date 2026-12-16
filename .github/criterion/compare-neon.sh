@@ -1,63 +1,91 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-baseline=${1:?expected the stock Unique commit}
+case ${1:?expected unique or base64} in
+    unique)
+        bench=algo
+        fixture=algo
+        source=crates/fairway/src/algo/unique.rs
+        data_dir=criterion
+        report_dir=neon-unique-ab
+        title='i16 Unique'
+        prefix='algo/unique/10000/NEON/i16/'
+        filter="^${prefix}(random-runs|fixed-runs)/"
+        pairs=13
+        ;;
+    base64)
+        bench=base64
+        fixture=base64
+        source=crates/fairway/src/base64.rs
+        data_dir=base64
+        report_dir=neon-base64-ab
+        title='Base64 encode'
+        prefix='base64/test-derived/NEON/'
+        filter="^${prefix}(known-vectors|lengths-0-to-257)/encode/"
+        pairs=2
+        ;;
+    *) echo "Unknown NEON comparison: $1" >&2; exit 1 ;;
+esac
+baseline=${2-}
 candidate=$(git rev-parse HEAD)
+if [[ ! $baseline =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
+    baseline=$(git rev-parse HEAD^)
+fi
 git merge-base --is-ancestor "$baseline" "$candidate"
-source=crates/fairway/src/algo/unique.rs
 git diff --quiet HEAD -- "$source"
 if git diff --quiet "$baseline" "$candidate" -- "$source"; then
-    echo "No Unique backend change to compare." >&2
-    exit 1
+    echo "No $title backend change to compare."
+    exit 0
 fi
 [[ $(uname -s)-$(uname -m) == Darwin-arm64 ]]
 
-report="$RUNNER_TEMP/neon-unique-ab"
-candidate_data="$RUNNER_TEMP/criterion/NEON"
+report="$RUNNER_TEMP/$report_dir"
+candidate_data="$RUNNER_TEMP/$data_dir/NEON"
 export FAIRWAY_BENCH_ISA=NEON
-export FAIRWAY_BENCH_FIXTURE="$RUNNER_TEMP/highway/libfairway_algo_fixture.dylib"
+export FAIRWAY_BENCH_FIXTURE="$RUNNER_TEMP/highway/libfairway_${fixture}_fixture.dylib"
 export CRITERION_HOME="$report/baseline/NEON"
 test -d "$candidate_data"
 mkdir -p "$CRITERION_HOME"
 printf 'baseline=%s\ncandidate=%s\nmodel=%s\n' "$baseline" "$candidate" \
     "$(sysctl -n machdep.cpu.brand_string)" > "$report/provenance.txt"
-candidate_bin=$(sed -nE 's/^ +Running benches\/algo\.rs \((.*)\)$/\1/p' "$candidate_data/run.log")
+candidate_bin=$(sed -nE "s/^ +Running benches\\/${bench}\\.rs \\((.*)\\)$/\\1/p" "$candidate_data/run.log")
 if [[ -f $candidate_bin ]]; then
     printf 'candidate_binary_bytes=%s\n' "$(stat -f '%z' "$candidate_bin")" >> "$report/provenance.txt"
 fi
 
 trap 'git show "$candidate:$source" > "$source"' EXIT
 git show "$baseline:$source" > "$source"
-cargo +stable bench --locked -p fairway-bench-algo --bench algo --no-run --message-format=json \
+cargo +stable bench --locked -p fairway-bench-algo --bench "$bench" --no-run --message-format=json \
     > "$report/baseline-build.jsonl"
-bin=$(jq -er 'select(.executable and .target.name == "algo") | .executable' "$report/baseline-build.jsonl")
+bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' "$report/baseline-build.jsonl")
 test -x "$bin"
 printf 'baseline_binary_bytes=%s\n' "$(stat -f '%z' "$bin")" >> "$report/provenance.txt"
-filter='^algo/unique/10000/NEON/i16/(random-runs|fixed-runs)/'
 "$bin" --list "$filter" > "$CRITERION_HOME/list"
-test "$(grep -c ': benchmark$' "$CRITERION_HOME/list")" = 26
+test "$(grep -c ': benchmark$' "$CRITERION_HOME/list")" = "$((2 * pairs))"
 "$bin" --bench "$filter" --noplot 2>&1 | tee "$CRITERION_HOME/run.log"
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/criterion python3 - "$report" "$candidate_data" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/criterion python3 - "$report" "$candidate_data" "$bench" "$title" "$prefix" "$pairs" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
 import csv
 import sys
 from pathlib import Path
 from statistics import median
 
-from summarize import measurements
+from summarize import BASE64_CASE, CASE, measurements
 
-report, candidate = map(Path, sys.argv[1:])
-base = measurements(report / "baseline" / "NEON")
+report, candidate = map(Path, sys.argv[1:3])
+bench, title, prefix, pairs = sys.argv[3:]
+pattern = BASE64_CASE if bench == "base64" else CASE
+base = measurements(report / "baseline" / "NEON", pattern)
 new = {
-    (op, key): values
-    for (op, key), values in measurements(candidate).items()
-    if key.startswith("algo/unique/10000/NEON/i16/")
+    key: values
+    for key, values in measurements(candidate, pattern).items()
+    if key in base
 }
-if base.keys() != new.keys() or len(base) != 13:
-    raise SystemExit("The same 13 original i16 Unique workloads must be present on both sides.")
+if base.keys() != new.keys() or len(base) != int(pairs):
+    raise SystemExit(f"The same {pairs} original {title} workloads must be present on both sides.")
 
-print("## macOS ARM64 · Original i16 Unique A/B")
-print("One runner and the same pinned Highway fixture. The candidate data are from the full NEON run above.")
+print(f"## macOS ARM64 · Original {title} A/B")
+print("One runner and the same pinned Highway fixture. Candidate data are reused from the NEON run above.")
 print("\n| Workload | Fairway stock → candidate | Candidate Fairway/Highway | Highway-adjusted change |")
 print("| --- | ---: | ---: | ---: |")
 ratios = []
@@ -79,7 +107,7 @@ with (report / "paired.csv").open("w", newline="") as output:
         normalized = relative / (f0[0] / h0[0])
         ratios.append((raw, relative, normalized))
         writer.writerow((key, *f0, *h0, *f1, *h1, raw, relative, normalized))
-        label = key.removeprefix("algo/unique/10000/NEON/i16/")
+        label = key.removeprefix(prefix)
         print(f"| {label} | {f0[0] / 1e6:.3f} → {f1[0] / 1e6:.3f} ms | {relative:.3f}× | {normalized - 1:+.1%} |")
 raw, relative, normalized = map(median, zip(*ratios))
 print(f"\nMedian Fairway change {raw - 1:+.1%}; candidate {relative:.3f}× Highway; normalized change {normalized - 1:+.1%}.")

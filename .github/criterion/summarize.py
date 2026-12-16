@@ -10,6 +10,12 @@ from statistics import median
 EXPECTED_PAIRS = {"copy-if": 3 * 7, "unique": 4 * (6 + 7)}
 CASE = re.compile(r"(algo/(copy-if|unique)/10000/([^/]+)/.+)/(Fairway|Highway)$")
 BASE64_CASE = re.compile(r"(base64/(test-derived)/([^/]+)/.+)/(Fairway|Highway)$")
+BIT_PACK_CASE = re.compile(r"((bit-pack)/([^/]+)/.+)/(Fairway|Highway)$")
+SUITES = {
+    "Algo": (CASE, EXPECTED_PAIRS),
+    "Base64": (BASE64_CASE, {"test-derived": 5}),
+    "BitPack": (BIT_PACK_CASE, {"bit-pack": 4}),
+}
 HEADER = (
     "criterion_id",
     "fairway_mean_ns",
@@ -41,7 +47,7 @@ def measurements(root, pattern=CASE):
 
 
 def summarize(root, platform, suite="Algo"):
-    pattern, expected_pairs = (BASE64_CASE, {"test-derived": 5}) if suite == "Base64" else (CASE, EXPECTED_PAIRS)
+    pattern, expected_pairs = SUITES[suite]
     print(f"## Original {suite} Criterion · {platform}")
     print("Fairway and Highway are paired on the same runner and in the same run. "
           "Negative deltas mean Fairway is faster; these are not cross-runner thresholds.")

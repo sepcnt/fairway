@@ -74,6 +74,10 @@ read_pinned(contrib/base64/base64_test.cc)
 fragment("std::string ScalarEncode(" "\n}  // namespace" pinned_base64_cases.inc)
 fixture(fairway_base64_fixture STANDALONE SOURCES base64-fixture.cc "${hwy_src}/tests/test_util.cc" LIBS hwy)
 
+read_pinned(contrib/bit_pack/bit_pack_test.cc)
+fragment("template <size_t kBits, typename T>\nT Random(" "\ntemplate <typename T>\nclass Checker" pinned_bit_pack_random.inc)
+fixture(fairway_bit_pack_fixture SOURCES bit-pack-fixture.cc LIBS hwy)
+
 read_pinned(contrib/sort/bench_parallel.cc)
 extract("class ThreadPool {" "void BenchParallel() {" pinned_stock_worker.inc)
 read_pinned(contrib/sort/bench_sort.cc)
@@ -590,9 +594,6 @@ HWY_INLINE constexpr int CountTrailingZeros32" pinned_intdiv_helper.inc)
 
   fragment("void TestAllPack8() {" "\nvoid TestAllPack32()" pinned_bit_pack_narrow_groups.inc)
   algo_test(bit_pack_narrow original-bit-pack-wide.cc DEFINES HWY_BIT_PACK_BENCHMARK=0 FAIRWAY_NARROW_ONLY=1)
-
-  fragment("template <size_t kBits, typename T>\nT Random(" "\ntemplate <typename T>\nclass Checker" pinned_bit_pack_random.inc)
-  fixture(fairway_bit_pack_fixture SOURCES bit-pack-fixture.cc LIBS hwy)
 
 endif()
 
