@@ -293,17 +293,17 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.cmake-cache.outputs.cache-primary-key }}
-      - name: Compare NEON i32 Unique with stock on the same runner
+      - name: Compare NEON u8 Unique with stock on the same runner
         if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.unique-validation.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/compare-neon.sh unique-words "$BEFORE"
-      - name: Upload NEON i32 Unique comparison
+        run: bash .github/criterion/compare-neon.sh unique-bytes "$BEFORE"
+      - name: Upload NEON u8 Unique comparison
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: criterion-neon-i32-unique-comparison
-          path: ${{ runner.temp }}/neon-i32-unique-ab/
+          name: criterion-neon-u8-unique-comparison
+          path: ${{ runner.temp }}/neon-u8-unique-ab/
           if-no-files-found: ignore
       - name: Compare NEON byte compaction with stock on the same runner
         if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.unique-validation.outcome == 'success' }}

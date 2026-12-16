@@ -86,6 +86,9 @@ macro_rules! integers {
     (@neon $s:ident, $input:ident, $ty:ty, $vector:ident) => {
         integers!(@general $s, $input, $ty, $vector)
     };
+    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, bytes) => {
+        $s.vectorize(|| unique_neon_bytes($s, bytemuck::cast_slice_mut($input)))
+    };
     (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, halfwords) => {
         $s.vectorize(|| unique_neon_halfwords::<<fearless_simd::Neon as Simd>::$vector>($s, $input))
     };
@@ -95,8 +98,8 @@ macro_rules! integers {
 }
 
 integers! {
-    i8 => i8s, avx2 = 31, avx512 = 63;
-    u8 => u8s, avx2 = 31, avx512 = 63;
+    i8 => i8s, avx2 = 31, avx512 = 63, neon = bytes;
+    u8 => u8s, avx2 = 31, avx512 = 63, neon = bytes;
     i16 => i16s, avx512 = 31, neon = halfwords;
     u16 => u16s, avx512 = 31, neon = halfwords;
     i32 => i32s, avx2 = 7, neon = words;
@@ -332,6 +335,74 @@ fn unique_avx512_qwords(s: fearless_simd::Avx512, input: &mut [u64]) -> usize {
 
     let previous = u64x8::splat(s, if last_a != 0 { first } else { second });
     unique_shifted_from::<_, u64x8<_>, { LANES - 1 }>(s, input, read, written, previous)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn unique_neon_bytes(s: fearless_simd::Neon, input: &mut [u8]) -> usize {
+    use fearless_simd::u8x16;
+
+    const LANES: usize = 16;
+    const BLOCK: usize = 4 * LANES;
+    if input.len() <= BLOCK {
+        return unique_vectors::<_, u8x16<_>>(s, input);
+    }
+
+    let first = input[0];
+    let anchor = u8x16::splat(s, first);
+    let (mut read, mut written) = (1, 1);
+    let second = loop {
+        let Some(packet) = input[read..].first_chunk::<LANES>() else {
+            return finish_tail(input, read, written, first);
+        };
+        let row = u8x16::from_slice(s, packet);
+        let different = row.simd_ne(anchor);
+        if different.any_true() {
+            break row[different.to_bitmask().trailing_zeros() as usize];
+        }
+        read += LANES;
+    };
+
+    let other = u8x16::splat(s, second);
+    let one = u8x16::splat(s, 1);
+    let zero = u8x16::splat(s, 0);
+    let allowed = |row: u8x16<_>| row.simd_eq(anchor) | row.simd_eq(other);
+    let heads = |row: u8x16<_>, prev: u8x16<_>| row.simd_ne(prev.slide::<{ LANES - 1 }>(row));
+    let mut previous = anchor;
+    while let Some(block) = input[read..].first_chunk::<BLOCK>() {
+        let a = u8x16::from_slice(s, &block[..LANES]);
+        let b = u8x16::from_slice(s, &block[LANES..2 * LANES]);
+        let c = u8x16::from_slice(s, &block[2 * LANES..3 * LANES]);
+        let d = u8x16::from_slice(s, &block[3 * LANES..]);
+        if !(allowed(a) & allowed(b) & allowed(c) & allowed(d)).all_true() {
+            break;
+        }
+        // Four packets need one horizontal reduction, not four bitmask
+        // extractions and shuffles. Two-value run heads alternate exactly.
+        let ab = heads(a, previous).select(one, zero) + heads(b, a).select(one, zero);
+        let cd = heads(c, b).select(one, zero) + heads(d, c).select(one, zero);
+        written += (ab + cd).reduce_sum() as usize;
+        previous = d;
+        read += BLOCK;
+    }
+    if written != read && written != 1 {
+        let (rows, tail) = input[..written].as_chunks_mut::<LANES>();
+        let pattern = u8x16::from_fn(s, |i| if i % 2 == 0 { first } else { second });
+        for row in rows {
+            pattern.store_slice(row);
+        }
+        tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
+    }
+    while let Some(packet) = input[read..].first_chunk::<LANES>() {
+        let row = u8x16::from_slice(s, packet);
+        written += store_row::<_, u8x16<_>>(
+            (row, heads(row, previous)),
+            &mut input[written..written + LANES],
+        );
+        previous = row;
+        read += LANES;
+    }
+    finish_tail(input, read, written, previous[LANES - 1])
 }
 
 #[cfg(target_arch = "aarch64")]

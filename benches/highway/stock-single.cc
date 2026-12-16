@@ -32,7 +32,10 @@ bool StockSingleAvailable() {
 
 template <bool kFairway>
 double StockSingleSamplesImpl(uint64_t samples, StockDirect fairway) {
-  ThreadPool pool(1);
+  constexpr size_t kSortWorkers = 1;
+  // The pinned pool requires requested workers < pool size. The extra
+  // worker participates only in the handoff, never in the sort.
+  ThreadPool pool(kSortWorkers + 1);
   detail::SharedTraits<detail::TraitsLane<detail::OrderAscending<int64_t>>> st;
   const size_t num_keys = size_t{100} * 1000 * 1000;
   const Dist dist = Dist::kUniform32;
@@ -40,7 +43,7 @@ double StockSingleSamplesImpl(uint64_t samples, StockDirect fairway) {
   double elapsed = 0.0;
   for (uint64_t sample = 0; sample < samples; ++sample) {
     const Timestamp start;
-    pool.RunOnThreads(1, [=, &shared](size_t thread) {
+    pool.RunOnThreads(kSortWorkers, [=, &shared](size_t thread) {
       if constexpr (kFairway) {
         auto aligned = AllocateAligned<int64_t>(num_keys);
         (void)GenerateInput(dist, aligned.get(), num_keys);

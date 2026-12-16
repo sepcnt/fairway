@@ -1,22 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-scope=${1:?expected unique, unique-words, base64, base64-decode, byte-compress or partition4}
+scope=${1:?expected unique, unique-words, unique-bytes, base64, base64-decode, byte-compress or partition4}
 case $scope in
-    unique|unique-words)
+    unique|unique-words|unique-bytes)
         bench=algo
         fixture=algo
         source=crates/fairway/src/algo/unique.rs
         data_dir=criterion
-        if [[ $scope == unique-words ]]; then
-            report_dir=neon-i32-unique-ab
-            title='i32 Unique'
-            prefix='algo/unique/10000/NEON/i32/'
-        else
-            report_dir=neon-unique-ab
-            title='i16 Unique'
-            prefix='algo/unique/10000/NEON/i16/'
-        fi
+        case $scope in
+            unique-words) lane=i32; report_dir=neon-i32-unique-ab ;;
+            unique-bytes) lane=u8; report_dir=neon-u8-unique-ab ;;
+            *) lane=i16; report_dir=neon-unique-ab ;;
+        esac
+        title="$lane Unique"
+        prefix="algo/unique/10000/NEON/$lane/"
         filter="^${prefix}(random-runs|fixed-runs)/"
         pairs=13
         ;;
