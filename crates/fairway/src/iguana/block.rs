@@ -1,0 +1,614 @@
+//! Framing and execution of Iguana container commands.
+
+use std::{ops::Range, sync::Mutex};
+
+use super::{CHUNK, ans};
+
+const MAX_SIZE: usize = 1 << 30;
+const STREAMS: usize = 6;
+const WORKER_SCRATCH: usize = 2 << 20;
+// Legal wider commands still use the single worst-case arena, with
+// the same per-chunk history boundary.
+const CHUNK_SCRATCH: usize = super::encode::FULL_CHUNK_STREAM_LIMIT;
+type EntropyDecoder = fn(&[u8], &mut [u8]) -> Option<()>;
+
+/// Upper bound on the encoded block length.
+pub const fn max_compressed_size(size: usize) -> Option<usize> {
+    if size > MAX_SIZE {
+        None
+    } else {
+        Some(size + 128)
+    }
+}
+
+/// Parse the declared output size, without allocating or expanding the block.
+pub fn decompressed_size(input: &[u8]) -> Option<usize> {
+    let mut rest = input;
+    header(&mut rest)
+}
+
+fn header(input: &mut &[u8]) -> Option<usize> {
+    let size = control_length(input)?;
+    (size <= MAX_SIZE && (size != 0 || input.is_empty())).then_some(size)
+}
+
+fn control_length(input: &mut &[u8]) -> Option<usize> {
+    let mut value = 0u64;
+    for _ in 0..10 {
+        let byte = take_back(input)?;
+        value = value.checked_mul(128)?.checked_add(u64::from(byte & 127))?;
+        if byte & 128 != 0 {
+            return usize::try_from(value).ok();
+        }
+    }
+    None
+}
+
+fn take_back(input: &mut &[u8]) -> Option<u8> {
+    let (&byte, rest) = input.split_last()?;
+    *input = rest;
+    Some(byte)
+}
+
+fn take<'a>(input: &mut &'a [u8], count: usize) -> Option<&'a [u8]> {
+    let (bytes, rest) = input.split_at_checked(count)?;
+    *input = rest;
+    Some(bytes)
+}
+
+fn bytes<const N: usize>(input: &mut &[u8]) -> Option<[u8; N]> {
+    let (value, rest) = input.split_first_chunk::<N>()?;
+    *input = rest;
+    Some(*value)
+}
+
+fn stream_length(input: &mut &[u8]) -> Option<usize> {
+    let [tag] = bytes(input)?;
+    match tag {
+        254 => {
+            let [a, b] = bytes(input)?.map(usize::from);
+            Some(a + b * 254)
+        }
+        255 => {
+            let [a, b, c] = bytes(input)?.map(usize::from);
+            Some(a + (b + c * 254) * 254)
+        }
+        n => Some(usize::from(n)),
+    }
+}
+
+struct BlockReader<'a> {
+    remaining: &'a [u8],
+    payload: usize,
+}
+
+impl BlockReader<'_> {
+    fn take_payload(&mut self, count: usize) -> Option<Range<usize>> {
+        take(&mut self.remaining, count)?;
+        let start = self.payload;
+        self.payload += count;
+        Some(start..self.payload)
+    }
+
+    fn command(&mut self) -> Option<(Command, bool)> {
+        let tag = take_back(&mut self.remaining)?;
+        let command = match tag & 127 {
+            0 => {
+                let size = control_length(&mut self.remaining)?;
+                Command::Raw(self.take_payload(size)?)
+            }
+            1 => {
+                let mode = control_length(&mut self.remaining)?;
+                let mut lengths = [0; STREAMS];
+                let mut total = 0usize;
+                for count in &mut lengths {
+                    *count = control_length(&mut self.remaining)?;
+                    total = total.checked_add(*count)?;
+                    if total > MAX_SIZE {
+                        return None;
+                    }
+                }
+
+                let mut streams = std::array::from_fn(|_| StreamDesc::default());
+                for (i, (stream, count)) in streams.iter_mut().zip(lengths).enumerate() {
+                    *stream = match (mode >> (4 * i)) & 15 {
+                        0 => StreamDesc {
+                            payload: self.take_payload(count)?,
+                            decoded: None,
+                        },
+                        1 => {
+                            let size = control_length(&mut self.remaining)?;
+                            StreamDesc {
+                                payload: self.take_payload(size)?,
+                                decoded: Some(count),
+                            }
+                        }
+                        _ => return None,
+                    };
+                }
+                Command::Lz(streams)
+            }
+            2 => {
+                let count = control_length(&mut self.remaining)?;
+                let size = control_length(&mut self.remaining)?;
+                Command::Ans {
+                    payload: self.take_payload(size)?,
+                    count,
+                }
+            }
+            _ => return None,
+        };
+        Some((command, tag & 128 != 0))
+    }
+}
+
+#[derive(Default)]
+struct StreamDesc {
+    payload: Range<usize>,
+    decoded: Option<usize>,
+}
+
+enum Command {
+    Raw(Range<usize>),
+    Ans { payload: Range<usize>, count: usize },
+    Lz([StreamDesc; STREAMS]),
+}
+
+impl Command {
+    fn matches_chunk(&self, count: usize) -> bool {
+        match self {
+            Self::Raw(payload) => payload.len() == count,
+            Self::Ans { count: decoded, .. } => *decoded == count,
+            Self::Lz(_) => true,
+        }
+    }
+
+    fn scratch_bytes(&self) -> usize {
+        match self {
+            // The parser has already bounded the sum of all stream sizes.
+            Self::Lz(streams) => streams.iter().filter_map(|stream| stream.decoded).sum(),
+            // Raw and ANS-only commands write straight into the output.
+            _ => 0,
+        }
+    }
+
+    #[inline]
+    fn decode_chunk(
+        &self,
+        input: &[u8],
+        dst: &mut [u8],
+        scratch: &mut [u8],
+        decode_entropy: EntropyDecoder,
+    ) -> Option<()> {
+        let mut pos = 0;
+        self.decode(input, dst, &mut pos, scratch, decode_entropy)?;
+        (pos == dst.len()).then_some(())
+    }
+
+    fn decode(
+        &self,
+        input: &[u8],
+        output: &mut [u8],
+        pos: &mut usize,
+        mut scratch: &mut [u8],
+        decode_entropy: EntropyDecoder,
+    ) -> Option<()> {
+        match self {
+            Self::Raw(payload) => append(output, pos, &input[payload.clone()]),
+            Self::Ans { payload, count } => {
+                let decoded = output.get_mut(*pos..)?.get_mut(..*count)?;
+                decode_entropy(&input[payload.clone()], decoded)?;
+                *pos += count;
+                Some(())
+            }
+            Self::Lz(descs) => {
+                let mut streams: [&[u8]; STREAMS] = [&[]; STREAMS];
+                for (stream, desc) in streams.iter_mut().zip(descs) {
+                    let payload = &input[desc.payload.clone()];
+                    *stream = if let Some(count) = desc.decoded {
+                        let (dst, rest) = scratch.split_at_mut_checked(count)?;
+                        scratch = rest;
+                        decode_entropy(payload, dst)?;
+                        dst
+                    } else {
+                        payload
+                    };
+                }
+                decode_lz(streams, output, pos)
+            }
+        }
+    }
+}
+
+/// Decode a complete block serially into a caller-owned output.
+/// Scratch only holds entropy-decoded LZ streams of the current command.
+/// An error may leave a partial output; only trust the returned byte count.
+pub fn decompress_scalar(input: &[u8], output: &mut [u8], scratch: &mut [u8]) -> Option<usize> {
+    decompress_serial(input, output, scratch, ans::decode)
+}
+
+/// Decode a complete block serially, with SIMD entropy decoding when available.
+pub fn decompress_simd(input: &[u8], output: &mut [u8], scratch: &mut [u8]) -> Option<usize> {
+    decompress_serial(input, output, scratch, ans::decode_simd)
+}
+
+trait DecodeScratch {
+    fn for_command(&mut self, command: &Command) -> Option<&mut [u8]>;
+}
+
+impl DecodeScratch for [u8] {
+    fn for_command(&mut self, _: &Command) -> Option<&mut [u8]> {
+        Some(self)
+    }
+}
+
+impl DecodeScratch for Vec<u8> {
+    fn for_command(&mut self, command: &Command) -> Option<&mut [u8]> {
+        let needed = command.scratch_bytes();
+        if needed > WORKER_SCRATCH {
+            return None;
+        }
+        grow_scratch(self, needed)?;
+        Some(self)
+    }
+}
+
+fn grow_scratch(scratch: &mut Vec<u8>, needed: usize) -> Option<()> {
+    if needed > scratch.len() {
+        scratch.try_reserve_exact(needed - scratch.len()).ok()?;
+        scratch.resize(needed, 0);
+    }
+    Some(())
+}
+
+fn decompress_serial<S: DecodeScratch + ?Sized>(
+    input: &[u8],
+    output: &mut [u8],
+    scratch: &mut S,
+    decode_entropy: EntropyDecoder,
+) -> Option<usize> {
+    let mut remaining = input;
+    let total = header(&mut remaining)?;
+    let output = output.get_mut(..total)?;
+    if total == 0 {
+        return Some(0);
+    }
+    let mut reader = BlockReader {
+        remaining,
+        payload: 0,
+    };
+    let mut pos = 0;
+    loop {
+        let before = pos;
+        let (command, last) = reader.command()?;
+        command.decode(
+            input,
+            output,
+            &mut pos,
+            scratch.for_command(&command)?,
+            decode_entropy,
+        )?;
+        if pos == before {
+            return None;
+        }
+        if last {
+            return (pos == total && reader.remaining.is_empty()).then_some(pos);
+        }
+    }
+}
+
+/// Reusable worker pool and scratch for decoding independently framed chunks.
+pub struct ParallelDecoder {
+    pool: rayon::ThreadPool,
+    scratch: Vec<Mutex<Vec<u8>>>,
+    commands: Vec<Command>,
+    reserved_parallel: bool,
+}
+
+impl ParallelDecoder {
+    /// Create a pool with the requested total number of workers.
+    pub fn new(workers: usize) -> Option<Self> {
+        if workers == 0 {
+            return None;
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .ok()?;
+        Some(Self {
+            pool,
+            scratch: (0..workers).map(|_| Mutex::new(Vec::new())).collect(),
+            commands: Vec::new(),
+            reserved_parallel: false,
+        })
+    }
+
+    pub(super) fn capacity(&self) -> usize {
+        self.scratch
+            .iter()
+            .map(|scratch| scratch.lock().map_or(0, |v| v.capacity()))
+            .sum::<usize>()
+            + self.commands.capacity() * size_of::<Command>()
+    }
+
+    pub(super) fn size_for(size: usize, workers: usize) -> Option<usize> {
+        let count = size.div_ceil(CHUNK);
+        if count <= 1 || workers == 1 {
+            Some(WORKER_SCRATCH)
+        } else {
+            (workers - 1)
+                .checked_mul(CHUNK_SCRATCH)?
+                .checked_add(WORKER_SCRATCH + count * size_of::<Command>())
+        }
+    }
+
+    /// Reserve command descriptors and per-worker scratch for an output size.
+    pub fn reserve(&mut self, size: usize) -> Option<()> {
+        max_compressed_size(size)?;
+        let count = size.div_ceil(CHUNK);
+        grow_scratch(self.scratch[0].get_mut().ok()?, WORKER_SCRATCH)?;
+        if count > 1 && self.scratch.len() > 1 {
+            self.commands
+                .try_reserve_exact(count.saturating_sub(self.commands.len()))
+                .ok()?;
+            self.reserve_worker_scratch(self.scratch.len(), CHUNK_SCRATCH)?;
+            self.reserved_parallel = true;
+        }
+        Some(())
+    }
+
+    fn reserve_worker_scratch(&mut self, active: usize, needed: usize) -> Option<()> {
+        for scratch in &mut self.scratch[..active] {
+            grow_scratch(scratch.get_mut().ok()?, needed)?;
+        }
+        Some(())
+    }
+
+    /// Decode fixed-size chunks in parallel, or arbitrary framing serially.
+    pub fn decompress(&mut self, input: &[u8], output: &mut [u8]) -> Option<usize> {
+        self.decode_with(input, output, ans::decode_simd)
+    }
+
+    /// Decode with the same worker policy, but keep the entropy kernel scalar.
+    pub fn decompress_scalar(&mut self, input: &[u8], output: &mut [u8]) -> Option<usize> {
+        self.decode_with(input, output, ans::decode)
+    }
+
+    fn decode_with(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        decode_entropy: EntropyDecoder,
+    ) -> Option<usize> {
+        use rayon::prelude::*;
+
+        let mut remaining = input;
+        let total = header(&mut remaining)?;
+        let output = output.get_mut(..total)?;
+        if total == 0 {
+            return Some(0);
+        }
+        let count = total.div_ceil(CHUNK);
+        let needed = if count > 1 && self.scratch.len() > 1 {
+            self.commands
+                .try_reserve_exact(count.saturating_sub(self.commands.len()))
+                .ok()?;
+            self.parse_chunks(
+                BlockReader {
+                    remaining,
+                    payload: 0,
+                },
+                total,
+                count,
+            )
+        } else {
+            None
+        };
+        let Some(needed) = needed else {
+            return decompress_serial(
+                input,
+                output,
+                self.scratch[0].get_mut().ok()?,
+                decode_entropy,
+            );
+        };
+        if self.reserved_parallel && needed > CHUNK_SCRATCH {
+            let scratch = self.scratch[0].get_mut().ok()?;
+            // Keep the same chunk boundaries even when sharing the large
+            // arena. Later commands must not read history from earlier chunks.
+            for (dst, command) in output.chunks_mut(CHUNK).zip(&self.commands) {
+                command.decode_chunk(input, dst, scratch, decode_entropy)?;
+            }
+            return Some(total);
+        }
+        // In the parallel case every pool member can steal every chunk.
+        self.reserve_worker_scratch(self.scratch.len(), needed)?;
+
+        let scratch = &self.scratch;
+        self.pool.install(|| {
+            output
+                .par_chunks_mut(CHUNK)
+                .zip(&self.commands)
+                .with_max_len(1)
+                .try_for_each(|(dst, command)| {
+                    // A Rayon worker executes a chunk to completion before
+                    // reusing its scratch. No scratch travels with stolen work.
+                    let worker = rayon::current_thread_index()?;
+                    let mut scratch = scratch.get(worker)?.lock().ok()?;
+                    command.decode_chunk(input, dst, &mut scratch, decode_entropy)
+                })
+        })?;
+        Some(total)
+    }
+
+    fn parse_chunks(
+        &mut self,
+        mut reader: BlockReader<'_>,
+        total: usize,
+        count: usize,
+    ) -> Option<usize> {
+        self.commands.clear();
+        let mut needed = 0;
+        for i in 0..count {
+            let (command, last) = reader.command()?;
+            let bytes = command.scratch_bytes();
+            if last != (i + 1 == count)
+                || !command.matches_chunk(CHUNK.min(total - i * CHUNK))
+                || bytes > WORKER_SCRATCH
+            {
+                return None;
+            }
+            needed = needed.max(bytes);
+            self.commands.push(command);
+        }
+        reader.remaining.is_empty().then_some(needed)
+    }
+}
+
+fn decode_lz(
+    [
+        tokens,
+        mut off16,
+        mut off24,
+        mut literal_len,
+        mut match_len,
+        mut literals,
+    ]: [&[u8]; STREAMS],
+    output: &mut [u8],
+    pos: &mut usize,
+) -> Option<()> {
+    let mut distance = 0;
+    for &token in tokens {
+        if fast_short(token, &mut off16, &mut literals, output, pos, &mut distance).is_some() {
+            continue;
+        }
+        let len = if token < 32 {
+            let len = if token == 31 {
+                47 + stream_length(&mut match_len)?
+            } else {
+                16 + usize::from(token)
+            };
+            let [a, b, c] = bytes(&mut off24)?;
+            distance = u32::from_le_bytes([a, b, c, 0]) as usize;
+            len
+        } else {
+            if token == 128 {
+                return None;
+            }
+            let mut length = usize::from(token & 7);
+            if length == 7 {
+                length += stream_length(&mut literal_len)?;
+            }
+            append_literals(output, pos, &mut literals, length)?;
+            if token & 128 == 0 {
+                distance = usize::from(u16::from_le_bytes(bytes(&mut off16)?));
+            }
+            let mut length = usize::from((token >> 3) & 15);
+            if length == 15 {
+                length += stream_length(&mut match_len)?;
+            }
+            length
+        };
+        copy_match(output, pos, distance, len)?;
+    }
+    if !off16.is_empty() || !off24.is_empty() || !literal_len.is_empty() || !match_len.is_empty() {
+        return None;
+    }
+    append(output, pos, literals)
+}
+
+// Prove both fixed-size writes from one bounded output window. No state
+// is committed until all speculative reads have succeeded.
+#[inline(always)]
+fn fast_short(
+    token: u8,
+    off16: &mut &[u8],
+    literals: &mut &[u8],
+    output: &mut [u8],
+    pos: &mut usize,
+    distance: &mut usize,
+) -> Option<()> {
+    let literal_len = usize::from(token & 7);
+    let match_len = usize::from((token >> 3) & 15);
+    if token < 32 || token == 128 || literal_len == 7 || match_len == 15 {
+        return None;
+    }
+    let literal = *literals.first_chunk::<8>()?;
+    let (next_distance, next_off16) = if token & 128 == 0 {
+        let (bytes, tail) = off16.split_first_chunk::<2>()?;
+        (usize::from(u16::from_le_bytes(*bytes)), tail)
+    } else {
+        (*distance, *off16)
+    };
+    let (history, tail) = output.split_at_mut(*pos);
+    let dst = tail.first_chunk_mut::<24>()?;
+    // Read only established history, even when the format permits the
+    // source to overlap these new literals. The checked path handles that.
+    let start = (history.len() + literal_len).checked_sub(next_distance)?;
+    let source = *history.get(start..)?.first_chunk::<16>()?;
+    dst[..8].copy_from_slice(&literal);
+    dst[literal_len..literal_len + 16].copy_from_slice(&source);
+    *literals = &literals[literal_len..];
+    *off16 = next_off16;
+    *distance = next_distance;
+    *pos += literal_len + match_len;
+    Some(())
+}
+
+// The stock interior path copies a fixed eight-byte window for short
+// literal runs. Only advance by the actual run; later output overwrites
+// the extra bytes. The checked tail writes the exact claimed extent.
+#[inline]
+fn append_literals(
+    output: &mut [u8],
+    pos: &mut usize,
+    literals: &mut &[u8],
+    length: usize,
+) -> Option<()> {
+    if length < 7
+        && let Some(src) = literals.first_chunk::<8>()
+        && let Some(dst) = output.get_mut(*pos..)?.first_chunk_mut::<8>()
+    {
+        *dst = *src;
+        *literals = &literals[length..];
+        *pos += length;
+        return Some(());
+    }
+    append(output, pos, take(literals, length)?)
+}
+
+fn append(output: &mut [u8], position: &mut usize, bytes: &[u8]) -> Option<()> {
+    let dst = output.get_mut(*position..)?.get_mut(..bytes.len())?;
+    dst.copy_from_slice(bytes);
+    *position += bytes.len();
+    Some(())
+}
+
+fn copy_match(output: &mut [u8], pos: &mut usize, distance: usize, mut len: usize) -> Option<()> {
+    if len == 0 {
+        return Some(());
+    }
+    if distance == 0 || distance > *pos || len > output.len() - *pos {
+        return None;
+    }
+    // For short disjoint matches, a fixed-size copy removes the dynamic
+    // memcpy in the stock interior shape. Both windows stay within the
+    // current chunk; the source ends at or before the logical cursor.
+    if len <= 16 && distance >= 16 {
+        let (history, tail) = output.split_at_mut(*pos);
+        if let Some(dst) = tail.first_chunk_mut::<16>() {
+            let start = history.len() - distance;
+            *dst = *history[start..].first_chunk::<16>()?;
+            *pos += len;
+            return Some(());
+        }
+    }
+    while len != 0 {
+        let start = *pos - distance;
+        let fragment = distance.min(len);
+        output.copy_within(start..start + fragment, *pos);
+        len -= fragment;
+        *pos += fragment;
+    }
+    Some(())
+}

@@ -1,0 +1,168 @@
+--- a/fearless_simd/src/generated/avx2.rs
++++ b/fearless_simd/src/generated/avx2.rs
+@@ -133,6 +133,48 @@
+         kernel(self, table, index)
+     }
+     #[inline(always)]
++    fn gather_qword_table(self, table: crate::QwordTable<'_>, index: Self::i64s) -> Self::i64s {
++        crate::kernel!(
++            #[inline(always)]
++            fn kernel(
++                token: Avx2,
++                table: crate::QwordTable<'_>,
++                index: i64x4<Avx2>,
++            ) -> i64x4<Avx2> {
++                let index = index & table.mask;
++                // SAFETY: wrapping the lanes to the validated slice extent
++                // makes each indexed 8-byte load valid.
++                unsafe { _mm256_i64gather_epi64::<8>(table.words.as_ptr().cast(), index.into()) }
++                    .simd_into(token)
++            }
++        );
++        kernel(self, table, index)
++    }
++    #[inline(always)]
++    fn permute_qwords(self, values: Self::i64s, index: Self::i64s) -> Self::i64s {
++        crate::kernel!(
++            #[inline(always)]
++            fn kernel(token: Avx2, values: i64x4<Avx2>, index: i64x4<Avx2>) -> i64x4<Avx2> {
++                let doubled = _mm256_slli_epi64::<1>(index.into());
++                let pair = _mm256_shuffle_epi32::<0xa0>(doubled);
++                let high_halves = _mm256_set_epi32(1, 0, 1, 0, 1, 0, 1, 0);
++                let index = _mm256_or_si256(pair, high_halves);
++                _mm256_permutevar8x32_epi32(values.into(), index).simd_into(token)
++            }
++        );
++        kernel(self, values, index)
++    }
++    #[inline(always)]
++    fn permute_words(self, values: Self::u32s, index: Self::u32s) -> Self::u32s {
++        crate::kernel!(
++            #[inline(always)]
++            fn kernel(token: Avx2, values: u32x8<Avx2>, index: u32x8<Avx2>) -> u32x8<Avx2> {
++                _mm256_permutevar8x32_epi32(values.into(), index.into()).simd_into(token)
++            }
++        );
++        kernel(self, values, index)
++    }
++    #[inline(always)]
+     fn level(self) -> Level {
+         Level::Avx2(self)
+     }
+--- a/fearless_simd/src/generated/avx512.rs
++++ b/fearless_simd/src/generated/avx512.rs
+@@ -411,6 +411,48 @@
+         kernel(self, table, index)
+     }
+     #[inline(always)]
++    fn gather_qword_table(self, table: crate::QwordTable<'_>, index: Self::i64s) -> Self::i64s {
++        crate::kernel!(
++            #[inline(always)]
++            fn kernel(
++                token: Avx512,
++                table: crate::QwordTable<'_>,
++                index: i64x8<Avx512>,
++            ) -> i64x8<Avx512> {
++                let index = index & table.mask;
++                // SAFETY: wrapping the lanes to the validated slice extent
++                // makes each indexed 8-byte load valid.
++                unsafe { _mm512_i64gather_epi64::<8>(index.into(), table.words.as_ptr().cast()) }
++                    .simd_into(token)
++            }
++        );
++        kernel(self, table, index)
++    }
++    #[inline(always)]
++    fn permute_qwords(self, values: Self::i64s, index: Self::i64s) -> Self::i64s {
++        crate::kernel!(
++            #[inline(always)]
++            fn kernel(token: Avx512, values: i64x8<Avx512>, index: i64x8<Avx512>) -> i64x8<Avx512> {
++                _mm512_permutexvar_epi64(index.into(), values.into()).simd_into(token)
++            }
++        );
++        kernel(self, values, index)
++    }
++    #[inline(always)]
++    fn permute_words(self, values: Self::u32s, index: Self::u32s) -> Self::u32s {
++        crate::kernel!(
++            #[inline(always)]
++            fn kernel(
++                token: Avx512,
++                values: u32x16<Avx512>,
++                index: u32x16<Avx512>,
++            ) -> u32x16<Avx512> {
++                _mm512_permutexvar_epi32(index.into(), values.into()).simd_into(token)
++            }
++        );
++        kernel(self, values, index)
++    }
++    #[inline(always)]
+     fn level(self) -> Level {
+         Level::Avx512(self)
+     }
+--- a/fearless_simd/src/generated/simd_trait.rs
++++ b/fearless_simd/src/generated/simd_trait.rs
+@@ -73,6 +73,27 @@
+     fn gather_word_table(self, table: crate::WordTable<'_>, index: Self::u32s) -> Self::u32s {
+         Self::u32s::from_fn(self, |lane| table.word(index[lane]))
+     }
++    /// Gather native-width i64 values with indices wrapped to the table size.
++    #[inline(always)]
++    fn gather_qword_table(self, table: crate::QwordTable<'_>, index: Self::i64s) -> Self::i64s {
++        Self::i64s::from_fn(self, |lane| table.word(index[lane]))
++    }
++    /// Permute i64 lanes, wrapping each index to the native lane count.
++    #[inline(always)]
++    fn permute_qwords(self, values: Self::i64s, index: Self::i64s) -> Self::i64s {
++        let values = values.as_slice();
++        Self::i64s::from_fn(self, |lane| {
++            values[index[lane] as usize & (values.len() - 1)]
++        })
++    }
++    /// Look up u32 lanes in one register, wrapping indices to the native width.
++    #[inline(always)]
++    fn permute_words(self, values: Self::u32s, index: Self::u32s) -> Self::u32s {
++        let values = values.as_slice();
++        Self::u32s::from_fn(self, |lane| {
++            values[index[lane] as usize & (values.len() - 1)]
++        })
++    }
+     #[doc = r" A native-width SIMD vector of [`f32`]s."]
+     type f32s: SimdFloat<
+             Self,
+--- a/fearless_simd/src/lib.rs
++++ b/fearless_simd/src/lib.rs
+@@ -1043,4 +1043,4 @@
+ pub use avx512_byte_windows::Avx512ByteWindows;
+ 
+ mod word_table;
+-pub use word_table::WordTable;
++pub use word_table::{QwordTable, WordTable};
+--- a/fearless_simd/src/word_table.rs
++++ b/fearless_simd/src/word_table.rs
+@@ -26,3 +26,25 @@
+         self.words[(index & self.mask) as usize]
+     }
+ }
++
++/// A nonempty power-of-two table of i64 values for bounded SIMD gather.
++#[derive(Clone, Copy, Debug)]
++pub struct QwordTable<'a> {
++    pub(crate) words: &'a [i64],
++    pub(crate) mask: i64,
++}
++impl<'a> QwordTable<'a> {
++    /// Validate a nonempty, power-of-two extent once.
++    #[inline]
++    pub fn new(words: &'a [i64]) -> Option<Self> {
++        words.len().is_power_of_two().then(|| Self {
++            words,
++            mask: (words.len() - 1) as i64,
++        })
++    }
++    /// Read an element with the index wrapped to the table extent.
++    #[inline(always)]
++    pub fn word(self, index: i64) -> i64 {
++        self.words[(index & self.mask) as usize]
++    }
++}

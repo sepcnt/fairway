@@ -1,0 +1,74 @@
+--- a/fearless_simd/src/compress_store.rs
++++ b/fearless_simd/src/compress_store.rs
+@@ -133,3 +133,71 @@
+         );
+     }
+ }
++
++#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++mod wasm {
++    use core::arch::wasm32::{i8x16_swizzle, u64x2, v128, v128_store};
++
++    use crate::{WasmSimd128, mask8x16, prelude::*, u8x16};
++
++    // Move each half's compacted indices to the output prefix. Bytes after
++    // both source halves have no meaning and are never written to the user.
++    const JOIN: [[u8; 16]; 9] = {
++        let mut table = [[u8::MAX; 16]; 9];
++        let mut low = 0;
++        while low <= 8 {
++            let mut lane = 0;
++            while lane < 16 {
++                if lane < low {
++                    table[low][lane] = lane as u8;
++                } else if lane < low + 8 {
++                    table[low][lane] = (lane - low + 8) as u8;
++                }
++                lane += 1;
++            }
++            low += 1;
++        }
++        table
++    };
++
++    impl WasmSimd128 {
++        /// Stably write only the selected lanes, returning the count and unused destination.
++        /// If the selected prefix does not fit, leave the destination unchanged.
++        #[inline(always)]
++        pub fn compress_store_u8x16(
++            self,
++            values: u8x16<Self>,
++            mask: mask8x16<Self>,
++            destination: &mut [u8],
++        ) -> Option<(usize, &mut [u8])> {
++            let bits = mask.to_bitmask() as u16;
++            let count = bits.count_ones() as usize;
++            let (prefix, rest) = destination.split_at_mut_checked(count)?;
++            if count == 16 {
++                // SAFETY: prefix contains exactly 16 exclusive writable bytes.
++                // The Wasm v128 store accepts unaligned destinations.
++                unsafe { v128_store(prefix.as_mut_ptr().cast(), values.into()) };
++            } else if count != 0 {
++                let [low, high] = bits.to_le_bytes();
++                let half = &crate::support::COMPRESS_8_CONTROLS;
++                let lo = half[usize::from(low)];
++                let hi = half[usize::from(high)] | 0x0808_0808_0808_0808;
++                let join: v128 =
++                    u8x16::load_array_ref(self, &JOIN[low.count_ones() as usize]).into();
++                let control = i8x16_swizzle(u64x2(lo, hi), join);
++                let packed = i8x16_swizzle(values.into(), control);
++                // SAFETY: packed has 16 initialized bytes; count < 16 here.
++                // The exclusive destination prefix contains exactly count
++                // bytes and cannot alias the local vector.
++                unsafe {
++                    core::ptr::copy_nonoverlapping(
++                        (&raw const packed).cast::<u8>(),
++                        prefix.as_mut_ptr(),
++                        count,
++                    )
++                };
++            }
++            Some((count, rest))
++        }
++    }
++}

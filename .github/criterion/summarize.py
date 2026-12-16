@@ -1,0 +1,80 @@
+"""Summarize only matched Fairway/Highway original Criterion measurements."""
+
+import csv
+import json
+import re
+import sys
+from pathlib import Path
+from statistics import median
+
+EXPECTED_PAIRS = {"copy-if": 3 * 7, "unique": 4 * (6 + 7)}
+CASE = re.compile(r"(algo/(copy-if|unique)/10000/([^/]+)/.+)/(Fairway|Highway)$")
+HEADER = (
+    "criterion_id",
+    "fairway_mean_ns",
+    "fairway_ci95_lower_ns",
+    "fairway_ci95_upper_ns",
+    "highway_mean_ns",
+    "highway_ci95_lower_ns",
+    "highway_ci95_upper_ns",
+    "fairway_over_highway",
+)
+
+
+def measurements(root):
+    cases = {}
+    for artifact in sorted(root.rglob("new/benchmark.json")):
+        case = CASE.fullmatch(json.loads(artifact.read_text())["full_id"])
+        if case is None:
+            raise ValueError(f"Not an original Algo Criterion ID: {artifact}")
+        key, kind, isa, engine = case.groups()
+        if isa != root.name:
+            raise ValueError(f"Mixed ISA in {artifact}")
+        estimate = json.loads(artifact.with_name("estimates.json").read_text())["mean"]
+        ci = estimate["confidence_interval"]
+        entries = cases.setdefault((kind, key), {})
+        if engine in entries:
+            raise ValueError(f"Duplicate original Criterion result: {key}/{engine}")
+        entries[engine] = (estimate["point_estimate"], ci["lower_bound"], ci["upper_bound"])
+    return cases
+
+
+def summarize(root, platform):
+    print(f"## Original Algo Criterion · {platform}")
+    print("Fairway and Highway are paired on the same runner and in the same run. "
+          "Negative deltas mean Fairway is faster; these are not cross-runner thresholds.")
+    if (root / "avx3-skipped.txt").is_file():
+        print("\n**AVX3 not measured:** the runner did not admit an exact native AVX3 target.")
+
+    iss = sorted(path for path in root.glob("*") if path.is_dir())
+    if not iss:
+        print("\nNo Criterion measurements were produced.")
+    for directory in iss:
+        cases = measurements(directory)
+        rows = [
+            (kind, key, engines["Fairway"], engines["Highway"],
+             engines["Fairway"][0] / engines["Highway"][0])
+            for (kind, key), engines in cases.items()
+            if {"Fairway", "Highway"} <= engines.keys()
+        ]
+        with (directory / "paired.csv").open("w", newline="") as out:
+            writer = csv.writer(out)
+            writer.writerow(HEADER)
+            for _, key, fairway, highway, ratio in sorted(rows):
+                writer.writerow((key, *fairway, *highway, ratio))
+
+        print(f"\n### {directory.name}")
+        for kind, expected in EXPECTED_PAIRS.items():
+            group = [ratio for op, _, _, _, ratio in rows if op == kind]
+            status = f"; median {(median(group) - 1):+.1%}" if group else ""
+            print(f"- {kind}: {len(group)}/{expected} paired workloads{status}")
+        if rows:
+            print("\n| Largest Fairway / Highway ratios | Fairway | Highway | Delta |")
+            print("| --- | ---: | ---: | ---: |")
+            for _, key, f, h, ratio in sorted(rows, key=lambda row: row[-1], reverse=True)[:5]:
+                print(f"| `{key.removeprefix('algo/')}` | {f[0] / 1e6:.3f} ms "
+                      f"| {h[0] / 1e6:.3f} ms | {ratio - 1:+.1%} |")
+
+
+if __name__ == "__main__":
+    summarize(Path(sys.argv[1]), sys.argv[2])

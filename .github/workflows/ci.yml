@@ -1,0 +1,79 @@
+name: CI and Criterion
+
+on:
+  push:
+    branches: [main, ci, "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  criterion:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macOS ARM64
+            artifact: macos-arm64
+          - runner: ubuntu-24.04
+            platform: Ubuntu x64
+            artifact: ubuntu-x64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Stable Rust and submodule patches
+        id: bootstrap
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustc +stable -vV
+          git submodule status
+          bash patches/apply-fearless-simd.sh
+      - name: Rustfmt
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          packages=$(cargo +stable metadata --locked --format-version 1 --no-deps |
+            jq -r '.packages[].name')
+          test -n "$packages"
+          args=()
+          while read -r package; do args+=(-p "$package"); done <<< "$packages"
+          cargo +stable fmt "${args[@]}" --check
+      - name: Clippy
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
+        run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build the pinned Highway Algo fixture
+        id: highway
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
+        run: |
+          cmake -S benches/highway -B "$RUNNER_TEMP/highway" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DHIGHWAY_SOURCE="$GITHUB_WORKSPACE/upstream/highway"
+          cmake --build "$RUNNER_TEMP/highway" --target fairway_algo_fixture --parallel
+      - name: Original Criterion on NEON
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        run: bash .github/criterion/run-algo.sh NEON
+      - name: Original Criterion on AVX2
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
+        run: bash .github/criterion/run-algo.sh AVX2
+      - name: Original Criterion on native AVX3
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
+        run: bash .github/criterion/run-algo.sh native-avx3
+      - name: Write the paired Criterion report
+        if: ${{ !cancelled() }}
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: python3 .github/criterion/summarize.py "$RUNNER_TEMP/criterion" "$PLATFORM" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Criterion results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-${{ matrix.artifact }}
+          path: ${{ runner.temp }}/criterion/
+          if-no-files-found: ignore

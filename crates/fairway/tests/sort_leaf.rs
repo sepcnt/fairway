@@ -1,0 +1,123 @@
+use fairway::sort::{Order, internal::sort_base_case, partial_sort, select, sort};
+
+#[test]
+fn u32_leaf_sorts_all_binary_patterns_and_lengths() {
+    for n in 0..=8 {
+        for pattern in 0..1u32 << n {
+            let input: [u32; 8] =
+                core::array::from_fn(|i| if pattern & (1 << i) != 0 { u32::MAX } else { 0 });
+            let mut expected = input;
+            expected[..n].sort_unstable();
+            let mut actual = input;
+            fairway::sort::internal::sort_u32_leaf(&mut actual[..n]);
+            assert_eq!(actual, expected);
+            expected[..n].reverse();
+            actual = input;
+            sort_base_case(&mut actual[..n], Order::Descending);
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn halfword_direct_sort_handles_unsigned_edges_and_partial_blocks() {
+    let edges = [0, 1, 0x7fff, 0x8000, 0x8001, u16::MAX];
+    for n in [
+        0, 1, 3, 15, 16, 17, 31, 32, 63, 127, 128, 255, 256, 257, 383, 511, 513, 4099,
+    ] {
+        for shape in 0..6 {
+            let mut input = vec![0x5555; n + 2];
+            for (i, key) in input[1..=n].iter_mut().enumerate() {
+                *key = match shape {
+                    0 => edges[(i * 17 + i / 7) % edges.len()],
+                    1 => (i as u16).wrapping_mul(40503),
+                    2 if i % 13 == 0 => 0,
+                    2 => u16::MAX,
+                    3 => i as u16,
+                    4 => u16::MAX - i as u16,
+                    _ => 0x8000,
+                };
+            }
+            for order in [Order::Ascending, Order::Descending] {
+                let mut want = input.clone();
+                want[1..=n].sort_unstable();
+                if order == Order::Descending {
+                    want[1..=n].reverse();
+                }
+                let mut got = input.clone();
+                sort(&mut got[1..=n], order);
+                assert_eq!(got, want, "n={n}, shape={shape}, {order:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn signed_word_networks_preserve_both_orders() {
+    for n in [3, 8, 17, 31, 64, 129, 256, 1093] {
+        let keys: Vec<i32> = (0..n).map(|i| (i * 17 % 31) - 15).collect();
+        for order in [Order::Ascending, Order::Descending] {
+            let mut expected = keys.clone();
+            expected.sort_unstable();
+            if order == Order::Descending {
+                expected.reverse();
+            }
+            let mut actual = keys.clone();
+            sort(&mut actual, order);
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn i64_register_rows_sort_and_select_extrema() {
+    let keys = [i64::MAX, -1, i64::MIN, 0, 19, -1, 37, i64::MAX];
+    for len in [4, 8] {
+        for order in [Order::Ascending, Order::Descending] {
+            let mut expected = keys[..len].to_vec();
+            expected.sort_unstable();
+            if order == Order::Descending {
+                expected.reverse();
+            }
+            let mut actual = keys;
+            sort(&mut actual[..len], order);
+            assert_eq!(actual[..len], expected);
+            let mut actual = keys;
+            assert_eq!(select(&mut actual[..len], 2, order), expected[2]);
+        }
+    }
+}
+
+#[test]
+fn unsigned_qword_order_crosses_the_sign_bit() {
+    let sign = 1 << 63;
+    let edges = [0, 1, sign - 1, sign, sign + 1, u64::MAX];
+    for n in [3, 16, 17, 63, 64, 65, 127, 128, 129, 2049] {
+        let input: Vec<_> = (0..n)
+            .map(|i| edges[(i * 17 + i / 7) % edges.len()])
+            .collect();
+        for order in [Order::Ascending, Order::Descending] {
+            let mut expected = input.clone();
+            expected.sort_unstable();
+            if order == Order::Descending {
+                expected.reverse();
+            }
+            let mut keys = input.clone();
+            sort(&mut keys, order);
+            assert_eq!(keys, expected);
+            let precedes = |a: u64, b: u64| match order {
+                Order::Ascending => a <= b,
+                Order::Descending => a >= b,
+            };
+            for k in [0, n / 2, n - 1] {
+                keys.copy_from_slice(&input);
+                assert_eq!(select(&mut keys, k, order), expected[k]);
+                assert!(keys[..k].iter().all(|&x| precedes(x, keys[k])));
+                assert!(keys[k..].iter().all(|&x| precedes(keys[k], x)));
+            }
+            keys.copy_from_slice(&input);
+            partial_sort(&mut keys, n / 3, order);
+            assert_eq!(&keys[..n / 3], &expected[..n / 3]);
+        }
+    }
+}

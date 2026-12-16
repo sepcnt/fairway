@@ -1,0 +1,15 @@
+[package]
+name = "fairway-highway-btree-shim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+bench-force-avx2 = ["internal-force-avx2"]
+internal-force-avx2 = ["fairway/internal-force-avx2"]
+
+[dependencies]
+fairway = { workspace = true, features = ["internal-inspect"] }

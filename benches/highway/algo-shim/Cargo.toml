@@ -1,0 +1,18 @@
+[package]
+name = "fairway-highway-algo-shim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+bench-force-avx2 = ["internal-force-avx2"]
+internal-force-avx2 = ["fairway/internal-force-avx2"]
+
+[dependencies]
+fairway = { workspace = true, features = ["half"] }
+fearless_simd.workspace = true
+fairytile.workspace = true
+rayon.workspace = true
