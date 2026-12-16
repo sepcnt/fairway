@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-case ${1:?expected unique or base64} in
+scope=${1:?expected unique, base64 or byte-compress}
+case $scope in
     unique)
         bench=algo
         fixture=algo
@@ -23,6 +24,17 @@ case ${1:?expected unique or base64} in
         prefix='base64/test-derived/NEON/'
         filter="^${prefix}(known-vectors|lengths-0-to-257)/encode/"
         pairs=2
+        ;;
+    byte-compress)
+        bench=algo
+        fixture=algo
+        source=patches/fearless-simd-neon-register-byte-compress.patch
+        data_dir=criterion
+        report_dir=neon-u8-compact-ab
+        title='u8 Unique byte compaction'
+        prefix='algo/unique/10000/NEON/u8/'
+        filter="^${prefix}(random-runs|fixed-runs)/"
+        pairs=13
         ;;
     *) echo "Unknown NEON comparison: $1" >&2; exit 1 ;;
 esac
@@ -53,8 +65,26 @@ if [[ -f $candidate_bin ]]; then
     printf 'candidate_binary_bytes=%s\n' "$(stat -f '%z' "$candidate_bin")" >> "$report/provenance.txt"
 fi
 
-trap 'git show "$candidate:$source" > "$source"' EXIT
-git show "$baseline:$source" > "$source"
+if [[ $scope == byte-compress ]]; then
+    upstream=upstream/fearless_simd
+    patch="$PWD/$source"
+    git -C "$upstream" apply -R -- "$patch"
+    stock_patch=false
+    restore_patch() {
+        if "$stock_patch"; then
+            git show "$baseline:$source" | git -C "$upstream" apply -R -
+        fi
+        git -C "$upstream" apply -- "$patch"
+    }
+    trap restore_patch EXIT
+    if git cat-file -e "$baseline:$source" 2>/dev/null; then
+        git show "$baseline:$source" | git -C "$upstream" apply -
+        stock_patch=true
+    fi
+else
+    trap 'git show "$candidate:$source" > "$source"' EXIT
+    git show "$baseline:$source" > "$source"
+fi
 cargo +stable bench --locked -p fairway-bench-algo --bench "$bench" --no-run --message-format=json \
     > "$report/baseline-build.jsonl"
 bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' "$report/baseline-build.jsonl")

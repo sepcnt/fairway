@@ -49,4 +49,5 @@ wasm-pack-bytes
 wasm-compress-store
 splitter-tables
 vaes-pair
+neon-register-byte-compress
 PATCHES

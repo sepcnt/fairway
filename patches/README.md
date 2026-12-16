@@ -191,3 +191,7 @@ Apply `fearless-simd-vaes-pair.patch` to the same patched checkout, after
 keeps its independent state and round keys; the lane hashes are XORed
 before the existing nonce and output stage. Other CPUs and incremental
 hashing keep the existing implementation.
+
+Apply `fearless-simd-neon-register-byte-compress.patch` after the patches
+above. It uses the existing splice controls to pack NEON byte lanes without
+assembling a variable-length shuffle table on the stack.

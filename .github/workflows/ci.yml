@@ -47,8 +47,8 @@ jobs:
         id: cache-keys
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
         env:
-          RUST_INPUTS: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/fearless-simd-*.patch', '.github/workflows/ci.yml') }}
-          HIGHWAY_INPUTS: ${{ hashFiles('benches/highway/**') }}
+          RUST_INPUTS: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/fearless-simd-*.patch') }}
+          HIGHWAY_INPUTS: ${{ hashFiles('benches/highway/CMakeLists.txt', 'benches/highway/**/*.cc', 'benches/highway/**/*.h', 'benches/highway/**/*.hpp') }}
         run: |
           set -o pipefail
           hash() { python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
@@ -85,13 +85,14 @@ jobs:
             exit 0
           fi
           cpp=$(
-            printf '%s\n' "$platform" "$HIGHWAY_INPUTS" "${CFLAGS-}" "${CXXFLAGS-}"
+            printf '%s\n' "$platform" "${CFLAGS-}" "${CXXFLAGS-}"
             cmake --version
             ninja --version
             ccache --version
             git rev-parse HEAD:upstream/highway
           )
           printf 'cpp=%s\n' "$(printf '%s\n' "$cpp" | hash)" >> "$GITHUB_OUTPUT"
+          printf 'cpp-revision=%s\n' "$HIGHWAY_INPUTS" >> "$GITHUB_OUTPUT"
       - name: Restore Rust compilation cache
         id: rust-cache
         if: ${{ !cancelled() && steps.cache-keys.outputs.rust != '' }}
@@ -101,14 +102,16 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ${{ env.CARGO_TARGET_DIR }}
-          key: fairway-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.rust }}
+          key: fairway-rust-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.rust }}
       - name: Restore CMake compiler cache
         id: cmake-cache
         if: ${{ !cancelled() && steps.cache-keys.outputs.cpp != '' }}
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: fairway-cmake-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.cpp }}
+          key: fairway-cmake-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.cpp }}-${{ steps.cache-keys.outputs.cpp-revision }}
+          restore-keys: |
+            fairway-cmake-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.cpp }}-
       - name: Rustfmt
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
         run: |
@@ -169,6 +172,23 @@ jobs:
           name: criterion-${{ matrix.artifact }}
           path: ${{ runner.temp }}/criterion/
           if-no-files-found: ignore
+      - name: Validate original Unique on NEON
+        id: neon-unique-validation
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          if [[ $BEFORE =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+              git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/algo/unique.rs patches/fearless-simd-neon-register-byte-compress.patch; then
+            echo 'NEON Unique backend unchanged.'
+            exit 0
+          fi
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          cargo +stable build --locked --release -p fairway-highway-algo-shim
+          cmake -S benches/highway -B "$RUNNER_TEMP/highway" \
+            -DFAIRWAY_ORIGINAL_ALGO_LIB="$CARGO_TARGET_DIR/release/libfairway_highway_algo_shim.a"
+          cmake --build "$RUNNER_TEMP/highway" --target upstream_algo_unique_on_fairway --parallel
+          "$RUNNER_TEMP/highway/upstream_algo_unique_on_fairway" NEON
       - name: Validate original Base64 on NEON
         id: base64-validation
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
@@ -256,6 +276,18 @@ jobs:
         with:
           name: criterion-neon-i16-unique-comparison
           path: ${{ runner.temp }}/neon-unique-ab/
+          if-no-files-found: ignore
+      - name: Compare NEON byte compaction with stock on the same runner
+        if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.neon-unique-validation.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/compare-neon.sh byte-compress "$BEFORE"
+      - name: Upload NEON byte compaction comparison
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-u8-compaction-comparison
+          path: ${{ runner.temp }}/neon-u8-compact-ab/
           if-no-files-found: ignore
       - name: Compare NEON Base64 encode with stock on the same runner
         if: ${{ !cancelled() && steps.base64-neon.outcome == 'success' }}

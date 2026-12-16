@@ -106,7 +106,8 @@ void DispatchOriginalUnique() { HWY_DYNAMIC_DISPATCH(RunOriginalUnique)(); }
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
   const int64_t target = std::strcmp(argv[1], "AVX2") == 0 ? HWY_AVX2 :
-      std::strcmp(argv[1], "AVX3_ZEN4") == 0 ? HWY_AVX3_ZEN4 : 0;
+      std::strcmp(argv[1], "AVX3_ZEN4") == 0 ? HWY_AVX3_ZEN4 :
+      std::strcmp(argv[1], "NEON") == 0 ? HWY_NEON : 0;
   if (!(target & HWY_TARGETS & hwy::SupportedTargets())) return 3;
   hwy::SetSupportedTargetsForTest(target);
   hwy::DispatchOriginalUnique();
