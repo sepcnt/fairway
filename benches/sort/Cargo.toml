@@ -1,0 +1,21 @@
+[package]
+name = "fairway-bench-sort"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+bench = false
+
+[features]
+bench-force-avx2 = ["internal-force-avx2"]
+internal-force-avx2 = ["fairway-highway-sort-shim/internal-force-avx2"]
+
+[dependencies]
+criterion.workspace = true
+fairway-highway-sort-shim.workspace = true
+libloading.workspace = true
+
+[[bench]]
+name = "sort"
+harness = false

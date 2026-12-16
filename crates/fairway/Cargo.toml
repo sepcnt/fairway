@@ -1,0 +1,27 @@
+[package]
+name = "fairway"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR BSD-3-Clause"
+autobenches = false
+
+[features]
+default = ["half"]
+half = ["dep:half"]
+bench-force-avx2 = ["internal-force-avx2"]
+internal-force-avx2 = ["fairytile/internal-force-avx2"]
+original-btree-inspect = ["internal-inspect"]
+internal-inspect = []
+
+[dependencies]
+fairytile.workspace = true
+fearless_simd.workspace = true
+half = { workspace = true, optional = true }
+
+bytemuck.workspace = true
+zerocopy.workspace = true
+rayon.workspace = true
+
+[target.'cfg(all(target_os = "wasi", target_env = "p1"))'.dependencies]
+getrandom = { version = "=0.3.4", default-features = false, features = ["std"] }

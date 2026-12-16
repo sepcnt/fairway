@@ -1,0 +1,364 @@
+//! LeMac and its non-cryptographic fingerprint variant.
+
+mod aes;
+
+use aes::{Rounds, Scalar};
+
+type Block = [u8; 16];
+type Delay = [Block; 4];
+
+const ZERO: Block = [0; 16];
+const WORDS: usize = 9;
+const MAX_ROUNDS: usize = 10;
+const MAX_BUFFER: usize = 256;
+const PI: Block = [
+    0x24, 0x3f, 0x6a, 0x88, 0x85, 0xa3, 0x08, 0xd3, 0x13, 0x19, 0x8a, 0x2e, 0x03, 0x70, 0x73, 0x44,
+];
+
+/// Derived key material shared by independent incremental states.
+/// `STRIPES` is 1 or 2. `FINGERPRINT` enables the reduced-round,
+/// non-cryptographic variant.
+#[derive(Clone)]
+pub struct LeMacKey<const STRIPES: usize = 2, const FINGERPRINT: bool = false> {
+    init: [[Block; WORDS]; STRIPES],
+    fin: [[Block; WORDS + MAX_ROUNDS - 1]; STRIPES],
+    nonce: aes::Schedule,
+    outer: aes::Schedule,
+}
+
+/// Non-cryptographic corruption-detection key.
+pub type FingerprintKey<const STRIPES: usize = 2> = LeMacKey<STRIPES, true>;
+
+impl<const S: usize, const F: bool> LeMacKey<S, F> {
+    const ROUNDS: usize = if F { 4 } else { MAX_ROUNDS };
+
+    /// Derive independent key material for this stripe count and variant.
+    pub fn new(raw: Block) -> Self {
+        const { assert!(S == 1 || S == 2) }
+        let derive = aes::expand(raw, MAX_ROUNDS);
+        let counter = |i: usize| {
+            let mut block = ZERO;
+            block[0] = i as u8;
+            block[1] = (S - 1) as u8 + if F { 16 } else { 0 };
+            aes::encrypt(block, &derive, MAX_ROUNDS)
+        };
+        let init = core::array::from_fn(|s| core::array::from_fn(|j| counter(s * WORDS + j)));
+        let fin = core::array::from_fn(|s| {
+            let mut stripe = [ZERO; WORDS + MAX_ROUNDS - 1];
+            for (j, block) in stripe[..WORDS + Self::ROUNDS - 1].iter_mut().enumerate() {
+                *block = counter(WORDS * S + s * WORDS + j);
+            }
+            stripe
+        });
+        let k2 = 2 * WORDS * S + Self::ROUNDS - 1;
+        let nonce = aes::expand(counter(k2), Self::ROUNDS);
+        let outer = if F {
+            [ZERO; MAX_ROUNDS + 1]
+        } else {
+            aes::expand(counter(k2 + 1), Self::ROUNDS)
+        };
+        Self {
+            init,
+            fin,
+            nonce,
+            outer,
+        }
+    }
+
+    /// Hash one message without retaining incremental state.
+    pub fn hash(&self, nonce: Block, input: &[u8]) -> Block {
+        #[cfg(any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_endian = "little")
+        ))]
+        if let Some(aes) = fearless_simd::Aes::detect() {
+            return aes.vectorize(
+                #[inline(always)]
+                |aes| Accumulator::finish(aes, self, &self.init, None, nonce, input),
+            );
+        }
+        self.hash_scalar(nonce, input)
+    }
+
+    /// Hash one message with the portable arithmetic path.
+    pub fn hash_scalar(&self, nonce: Block, input: &[u8]) -> Block {
+        Accumulator::finish_scalar(self, &self.init, None, nonce, input)
+    }
+
+    #[inline(always)]
+    fn initial(&self) -> Accumulator<S> {
+        Accumulator {
+            words: self.init,
+            delay: [[ZERO; 4]; S],
+        }
+    }
+
+    /// Begin a new incremental hash with this key.
+    pub fn state(&self) -> LeMacState<S> {
+        LeMacState {
+            accum: self.initial(),
+            buffer: [0; MAX_BUFFER],
+            filled: 0,
+        }
+    }
+}
+
+impl<const S: usize> LeMacKey<S, true> {
+    /// Build the fingerprint key from the fixed public digits of pi.
+    pub fn public() -> Self {
+        Self::new(PI)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Accumulator<const S: usize> {
+    words: [[Block; WORDS]; S],
+    delay: [Delay; S],
+}
+
+impl<const S: usize> Accumulator<S> {
+    const STEP_BYTES: usize = 4 * S * 16;
+
+    #[inline(always)]
+    fn stripe<A: Rounds>(&self, aes: A, s: usize) -> Stripe<A::Word> {
+        Stripe {
+            words: self.words[s].each_ref().map(|word| aes.load(word)),
+            delay: self.delay[s].each_ref().map(|word| aes.load(word)),
+        }
+    }
+
+    #[inline(always)]
+    fn absorb_with<A: Rounds>(&mut self, aes: A, input: &[u8]) {
+        let data = input.as_chunks::<16>().0;
+        for s in 0..S {
+            let mut stripe = self.stripe(aes, s);
+            stripe.absorb::<A, S>(aes, s, data);
+            self.words[s] = stripe.words.map(|word| aes.bytes(word));
+            self.delay[s] = stripe.delay.map(|word| aes.bytes(word));
+        }
+    }
+
+    fn absorb(&mut self, input: &[u8]) {
+        #[cfg(any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_endian = "little")
+        ))]
+        if let Some(aes) = fearless_simd::Aes::detect() {
+            return aes.vectorize(
+                #[inline(always)]
+                |aes| self.absorb_with(aes, input),
+            );
+        }
+        self.absorb_with(Scalar, input);
+    }
+
+    // Share the portable finish between one-shot hashing and the different
+    // incremental tails, without outlining the rounds inside this kernel.
+    #[inline(never)]
+    fn finish_scalar<const F: bool>(
+        key: &LeMacKey<S, F>,
+        words: &[[Block; WORDS]; S],
+        delay: Option<&[Delay; S]>,
+        nonce: Block,
+        suffix: &[u8],
+    ) -> Block {
+        Self::finish(Scalar, key, words, delay, nonce, suffix)
+    }
+
+    #[inline(always)]
+    fn finish<A: Rounds, const F: bool>(
+        aes: A,
+        key: &LeMacKey<S, F>,
+        words: &[[Block; WORDS]; S],
+        delay: Option<&[Delay; S]>,
+        nonce: Block,
+        suffix: &[u8],
+    ) -> Block {
+        let whole = suffix.len() / Self::STEP_BYTES * Self::STEP_BYTES;
+        let (data, tail) = suffix.split_at(whole);
+        let data = data.as_chunks::<16>().0;
+        let mut pad = [0; MAX_BUFFER / 2];
+        if !tail.is_empty() {
+            pad[..tail.len()].copy_from_slice(tail);
+        }
+        pad[tail.len()] = 1;
+        let zero = aes.load(&ZERO);
+        let rounds = LeMacKey::<S, F>::ROUNDS;
+        let mut total = zero;
+        for (s, (words, keys)) in words.iter().zip(&key.fin).enumerate() {
+            let delay = delay.map_or([zero; 4], |d| d[s].each_ref().map(|x| aes.load(x)));
+            let mut stripe = Stripe {
+                words: words.each_ref().map(|x| aes.load(x)),
+                delay,
+            };
+            stripe.absorb::<A, S>(aes, s, data);
+            stripe.step(aes, Self::load_step(aes, s, pad.as_chunks::<16>().0));
+            for _ in 0..4 {
+                stripe.step(aes, [zero; 4]);
+            }
+            macro_rules! xor_key {
+                ($i:literal) => {
+                    stripe.words[$i] = aes.xor(stripe.words[$i], aes.load(&keys[$i]));
+                };
+            }
+            fairytile::unroll!(9, xor_key!);
+            for keys in keys.windows(WORDS).take(rounds).skip(1) {
+                macro_rules! mix_key {
+                    ($i:literal) => {
+                        stripe.words[$i] = aes.round(stripe.words[$i], aes.load(&keys[$i]));
+                    };
+                }
+                fairytile::unroll!(9, mix_key!);
+            }
+            for x in stripe.words {
+                total = aes.xor(total, aes.round(x, zero));
+            }
+        }
+        let nonce = aes.load(&nonce);
+        total = aes.xor(total, aes.encrypt(nonce, &key.nonce, rounds));
+        if !F {
+            total = aes.encrypt(aes.xor(total, nonce), &key.outer, rounds);
+        }
+        aes.bytes(total)
+    }
+
+    #[inline(always)]
+    fn load_step<A: Rounds>(aes: A, stripe: usize, data: &[Block]) -> [A::Word; 4] {
+        core::array::from_fn(|i| aes.load(&data[i * S + stripe]))
+    }
+}
+
+struct Stripe<W> {
+    words: [W; WORDS],
+    delay: [W; 4],
+}
+
+impl<W: Copy> Stripe<W> {
+    #[inline(always)]
+    fn step(&mut self, aes: impl Rounds<Word = W>, [m0, m1, m2, m3]: [W; 4]) {
+        let [s0, s1, s2, s3, s4, s5, s6, s7, s8] = self.words;
+        let [rr, r0, r1, r2] = self.delay;
+        self.words = [
+            aes.xor(aes.xor(s0, s8), m2),
+            aes.round(s0, m3),
+            aes.round(s1, m3),
+            aes.round(s2, aes.xor(r1, r2)),
+            aes.round(s3, m0),
+            aes.round(s4, m0),
+            aes.round(s5, m1),
+            aes.round(s6, m1),
+            aes.round(s7, m3),
+        ];
+        self.delay = [m2, aes.xor(rr, m1), r0, r1];
+    }
+
+    #[inline(always)]
+    fn absorb<A: Rounds<Word = W>, const S: usize>(
+        &mut self,
+        aes: A,
+        stripe: usize,
+        mut data: &[Block],
+    ) {
+        let step = 4 * S;
+        while let Some((pair, rest)) = data.split_at_checked(2 * step) {
+            let (first, second) = pair.split_at(step);
+            self.step(aes, Accumulator::<S>::load_step(aes, stripe, first));
+            self.step(aes, Accumulator::<S>::load_step(aes, stripe, second));
+            data = rest;
+        }
+        if data.len() >= step {
+            self.step(aes, Accumulator::<S>::load_step(aes, stripe, data));
+        }
+    }
+}
+
+/// Incremental state. Finalization borrows the state, so a shared prefix can
+/// be combined with more than one suffix or nonce.
+#[derive(Clone)]
+pub struct LeMacState<const STRIPES: usize = 2> {
+    accum: Accumulator<STRIPES>,
+    buffer: [u8; MAX_BUFFER],
+    filled: usize,
+}
+
+impl<const S: usize> LeMacState<S> {
+    const UNIT: usize = 2 * Accumulator::<S>::STEP_BYTES;
+
+    /// Append another part of the message.
+    pub fn update(&mut self, mut input: &[u8]) {
+        if self.filled != 0 {
+            let take = input.len().min(Self::UNIT - self.filled);
+            self.buffer[self.filled..self.filled + take].copy_from_slice(&input[..take]);
+            self.filled += take;
+            if self.filled < Self::UNIT {
+                return;
+            }
+            self.accum.absorb(&self.buffer[..Self::UNIT]);
+            self.filled = 0;
+            input = &input[take..];
+        }
+        let whole = input.len() / Self::UNIT * Self::UNIT;
+        self.accum.absorb(&input[..whole]);
+        let rest = &input[whole..];
+        self.buffer[..rest.len()].copy_from_slice(rest);
+        self.filled = rest.len();
+    }
+
+    /// Reset the incremental state to an empty message with the given key.
+    pub fn reset<const F: bool>(&mut self, key: &LeMacKey<S, F>) {
+        *self = key.state();
+    }
+
+    /// Return the hash of the accumulated prefix and the supplied suffix.
+    /// Pass the same key material used to initialize or reset this state.
+    pub fn finalize<const F: bool>(
+        &self,
+        key: &LeMacKey<S, F>,
+        nonce: Block,
+        suffix: &[u8],
+    ) -> Block {
+        #[cfg(any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_endian = "little")
+        ))]
+        if let Some(aes) = fearless_simd::Aes::detect() {
+            return aes.vectorize(
+                #[inline(always)]
+                |aes| {
+                    self.finalize_with(aes, suffix, |accum, tail| {
+                        Accumulator::finish(aes, key, &accum.words, Some(&accum.delay), nonce, tail)
+                    })
+                },
+            );
+        }
+        self.finalize_with(Scalar, suffix, |accum, tail| {
+            Accumulator::finish_scalar(key, &accum.words, Some(&accum.delay), nonce, tail)
+        })
+    }
+
+    #[inline(always)]
+    fn finalize_with<A: Rounds>(
+        &self,
+        aes: A,
+        suffix: &[u8],
+        finish: impl FnOnce(&Accumulator<S>, &[u8]) -> Block,
+    ) -> Block {
+        if self.filled == 0 {
+            return finish(&self.accum, suffix);
+        }
+        let mut buffer = self.buffer;
+        let take = suffix.len().min(Self::UNIT - self.filled);
+        let end = self.filled + take;
+        buffer[self.filled..end].copy_from_slice(&suffix[..take]);
+        if end < Self::UNIT {
+            finish(&self.accum, &buffer[..end])
+        } else {
+            let mut accum = self.accum;
+            accum.absorb_with(aes, &buffer[..end]);
+            finish(&accum, &suffix[take..])
+        }
+    }
+}

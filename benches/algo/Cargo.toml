@@ -1,0 +1,67 @@
+[package]
+name = "fairway-bench-algo"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+bench-force-avx2 = ["internal-force-avx2"]
+internal-force-avx2 = ["fairway/internal-force-avx2"]
+
+[dependencies]
+fairway.workspace = true
+fairytile.workspace = true
+libloading.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "algo"
+harness = false
+
+[[bench]]
+name = "base64"
+harness = false
+
+[[bench]]
+name = "bit-pack"
+harness = false
+
+[[bench]]
+name = "cuckoo"
+harness = false
+
+[[bench]]
+name = "iguana"
+harness = false
+
+[[bench]]
+name = "integer-hash"
+harness = false
+
+[[bench]]
+name = "lemac"
+harness = false
+
+[[bench]]
+name = "math"
+harness = false
+
+[[bench]]
+name = "mixed-tutorial"
+harness = false
+
+[[bench]]
+name = "stream-triad"
+harness = false
+
+[[bench]]
+name = "sum-tutorial"
+harness = false
+
+[[bench]]
+name = "tutorial"
+harness = false
+
+[[bench]]
+name = "unrolled-dot"
+harness = false

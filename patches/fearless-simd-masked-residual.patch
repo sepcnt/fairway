@@ -1,0 +1,83 @@
+--- a/fearless_simd/src/wide_partition.rs
++++ b/fearless_simd/src/wide_partition.rs
+@@ -98,9 +98,9 @@
+ }
+ 
+ #[cfg(target_arch = "x86")]
+-use core::arch::x86::_mm512_mask_storeu_epi32;
++use core::arch::x86::{_mm512_mask_storeu_epi32, _mm512_maskz_loadu_epi32};
+ #[cfg(target_arch = "x86_64")]
+-use core::arch::x86_64::_mm512_mask_storeu_epi32;
++use core::arch::x86_64::{_mm512_mask_storeu_epi32, _mm512_maskz_loadu_epi32};
+ 
+ impl Avx512 {
+     /// Store the selected prefix and unselected suffix in disjoint banks.
+@@ -141,3 +141,68 @@
+         store(self, values, selected.to_bitmask() as u16, left, right)
+     }
+ }
++
++impl Avx512 {
++    /// Load a prefix of at most 16 words, zeroing the inactive lanes.
++    #[inline(always)]
++    pub fn load_i32x16_prefix(self, source: &[i32]) -> i32x16<Self> {
++        crate::kernel!(
++            #[inline(always)]
++            fn load(token: Avx512, source: &[i32]) -> i32x16<Avx512> {
++                let mask = (u32::from(u16::MAX) >> (16 - source.len().min(16))) as u16;
++                // SAFETY: only words inside the shared slice are enabled.
++                unsafe { _mm512_maskz_loadu_epi32(mask, source.as_ptr()) }.simd_into(token)
++            }
++        );
++        load(self, source)
++    }
++
++    /// Split the live prefix between the two ends of the destination.
++    /// The two returned counts describe the words written, not the bank sizes.
++    #[inline(always)]
++    pub fn partition_i32x16_ends(
++        self,
++        values: i32x16<Self>,
++        selected: mask32x16<Self>,
++        live: usize,
++        destination: &mut [i32],
++    ) -> (usize, usize) {
++        let live = live.min(16);
++        assert!(destination.len() >= live);
++        crate::kernel!(
++            #[inline(always)]
++            fn store(
++                _token: Avx512,
++                values: i32x16<Avx512>,
++                selected: u16,
++                live: usize,
++                destination: &mut [i32],
++            ) -> (usize, usize) {
++                let active = (u32::from(u16::MAX) >> (16 - live)) as u16;
++                let left = active & selected;
++                let right = active & !selected;
++                let count = left.count_ones() as usize;
++                let rest = live - count;
++                let left_mask = (u32::from(u16::MAX) >> (16 - count)) as u16;
++                let right_mask = (u32::from(u16::MAX) >> (16 - rest)) as u16;
++                let head = _mm512_maskz_compress_epi32(left, values.into());
++                let tail = _mm512_maskz_compress_epi32(right, values.into());
++                // SAFETY: live is bounded by the slice, and count + rest is
++                // live. Each store enables exactly its own disjoint prefix/suffix.
++                unsafe {
++                    let base = destination.as_mut_ptr();
++                    _mm512_mask_storeu_epi32(base, left_mask, head);
++                    _mm512_mask_storeu_epi32(base.add(destination.len() - rest), right_mask, tail);
++                }
++                (count, rest)
++            }
++        );
++        store(
++            self,
++            values,
++            selected.to_bitmask() as u16,
++            live,
++            destination,
++        )
++    }
++}

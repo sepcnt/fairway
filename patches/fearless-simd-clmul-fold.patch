@@ -1,0 +1,64 @@
+--- a/fearless_simd/src/lib.rs
++++ b/fearless_simd/src/lib.rs
+@@ -997,3 +997,8 @@
+ mod aes;
+ #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+ pub use aes::{Aes, AesBlock};
++
++#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
++mod clmul;
++#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
++pub use clmul::ClMul;
+--- /dev/null
++++ b/fearless_simd/src/clmul.rs
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++
++#[cfg(target_arch = "x86")]
++use core::arch::x86 as arch;
++#[cfg(target_arch = "x86_64")]
++use core::arch::x86_64 as arch;
++
++/// Proof of native carry-less multiply support, independent of the SIMD tier.
++#[derive(Clone, Copy, Debug)]
++pub struct ClMul(());
++
++impl ClMul {
++    /// Detect native carry-less multiplication for 128-bit blocks.
++    #[inline]
++    pub fn detect() -> Option<Self> {
++        #[cfg(feature = "std")]
++        let supported = std::arch::is_x86_feature_detected!("pclmulqdq")
++            && std::arch::is_x86_feature_detected!("sse2");
++        #[cfg(not(feature = "std"))]
++        let supported = cfg!(all(target_feature = "pclmulqdq", target_feature = "sse2"));
++        supported.then_some(Self(()))
++    }
++
++    /// For each block, XOR it with the two corresponding lane products.
++    #[inline]
++    pub fn fold(self, initial: [u8; 16], key: [u64; 2], blocks: &[[u8; 16]]) -> [u8; 16] {
++        // SAFETY: the token proves PCLMULQDQ and SSE2.
++        unsafe { fold(initial, key, blocks) }
++    }
++}
++
++#[target_feature(enable = "pclmulqdq,sse2")]
++fn fold(initial: [u8; 16], key: [u64; 2], blocks: &[[u8; 16]]) -> [u8; 16] {
++    let load = |block: &[u8; 16]| {
++        // SAFETY: a block contains all 16 bytes; the load is unaligned.
++        unsafe { arch::_mm_loadu_si128(block.as_ptr().cast()) }
++    };
++    // SAFETY: the key holds exactly 16 bytes; the load is unaligned.
++    let key = unsafe { arch::_mm_loadu_si128(key.as_ptr().cast()) };
++    let mut acc = load(&initial);
++    for block in blocks {
++        let lo = arch::_mm_clmulepi64_si128::<0x00>(acc, key);
++        let hi = arch::_mm_clmulepi64_si128::<0x11>(acc, key);
++        acc = arch::_mm_xor_si128(arch::_mm_xor_si128(lo, hi), load(block));
++    }
++    let mut result = [0; 16];
++    // SAFETY: the result holds all 16 bytes; the store is unaligned.
++    unsafe { arch::_mm_storeu_si128(result.as_mut_ptr().cast(), acc) };
++    result
++}

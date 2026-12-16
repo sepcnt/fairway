@@ -1,0 +1,27 @@
+[workspace]
+members = ["crates/*", "benches/algo", "benches/image", "benches/btree", "benches/sort", "benches/highway/*-shim"]
+default-members = ["crates/*"]
+exclude = ["upstream"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+fearless_simd = { path = "upstream/fearless_simd/fearless_simd" }
+half = { version = "=2.7.1", default-features = false }
+bytemuck = "=1.24.0"
+zerocopy = { version = "=0.8.65", features = ["derive"] }
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "3", default-features = false, features = ["parsing", "printing", "proc-macro", "derive"] }
+rayon = "=1.12.0"
+criterion = "=0.7.0"
+libloading = "=0.9.0"
+fairway = { path = "crates/fairway", default-features = false }
+fairytile = { path = "crates/fairytile" }
+fairytile-macros = { path = "crates/fairytile-macros" }
+fairytile-schedule = { path = "crates/fairytile-schedule" }
+fairway-highway-sort-shim = { path = "benches/highway/sort-shim" }

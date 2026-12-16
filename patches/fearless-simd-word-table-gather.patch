@@ -1,0 +1,104 @@
+--- a/fearless_simd/src/lib.rs
++++ b/fearless_simd/src/lib.rs
+@@ -1007,3 +1007,6 @@
+ mod avx512_byte_windows;
+ #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+ pub use avx512_byte_windows::Avx512ByteWindows;
++
++mod word_table;
++pub use word_table::WordTable;
+--- a/fearless_simd/src/generated/simd_trait.rs
++++ b/fearless_simd/src/generated/simd_trait.rs
+@@ -68,6 +68,11 @@
+         let (lo, hi) = a.widening_mul(b);
+         (lo >> 16).narrow(hi >> 16)
+     }
++    /// Gather native-width u32 words with indices wrapped to the table size.
++    #[inline(always)]
++    fn gather_word_table(self, table: crate::WordTable<'_>, index: Self::u32s) -> Self::u32s {
++        Self::u32s::from_fn(self, |lane| table.word(index[lane]))
++    }
+     #[doc = r" A native-width SIMD vector of [`f32`]s."]
+     type f32s: SimdFloat<
+             Self,
+--- a/fearless_simd/src/generated/avx2.rs
++++ b/fearless_simd/src/generated/avx2.rs
+@@ -119,6 +119,20 @@
+         kernel(self, a, b)
+     }
+     #[inline(always)]
++    fn gather_word_table(self, table: crate::WordTable<'_>, index: Self::u32s) -> Self::u32s {
++        crate::kernel!(
++            #[inline(always)]
++            fn kernel(token: Avx2, table: crate::WordTable<'_>, index: u32x8<Avx2>) -> u32x8<Avx2> {
++                let index = index & table.mask;
++                // SAFETY: the mask limits indices to this borrowed word slice
++                // and to the nonnegative signed i32 gather-index range.
++                unsafe { _mm256_i32gather_epi32::<4>(table.words.as_ptr().cast(), index.into()) }
++                    .simd_into(token)
++            }
++        );
++        kernel(self, table, index)
++    }
++    #[inline(always)]
+     fn level(self) -> Level {
+         Level::Avx2(self)
+     }
+--- a/fearless_simd/src/generated/avx512.rs
++++ b/fearless_simd/src/generated/avx512.rs
+@@ -393,6 +393,24 @@
+         kernel(self, a, b)
+     }
+     #[inline(always)]
++    fn gather_word_table(self, table: crate::WordTable<'_>, index: Self::u32s) -> Self::u32s {
++        crate::kernel!(
++            #[inline(always)]
++            fn kernel(
++                token: Avx512,
++                table: crate::WordTable<'_>,
++                index: u32x16<Avx512>,
++            ) -> u32x16<Avx512> {
++                let index = index & table.mask;
++                // SAFETY: the mask limits indices to this borrowed word slice
++                // and to the nonnegative signed i32 gather-index range.
++                unsafe { _mm512_i32gather_epi32::<4>(index.into(), table.words.as_ptr().cast()) }
++                    .simd_into(token)
++            }
++        );
++        kernel(self, table, index)
++    }
++    #[inline(always)]
+     fn level(self) -> Level {
+         Level::Avx512(self)
+     }
+--- /dev/null
++++ b/fearless_simd/src/word_table.rs
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++
++/// A nonempty power-of-two table of words for safe wrapped SIMD gather.
++#[derive(Clone, Copy, Debug)]
++pub struct WordTable<'a> {
++    pub(crate) words: &'a [u32],
++    pub(crate) mask: u32,
++}
++
++impl<'a> WordTable<'a> {
++    /// Validate the extent once, including signed gather-index limits.
++    #[inline]
++    pub fn new(words: &'a [u32]) -> Option<Self> {
++        if !words.len().is_power_of_two() || words.len() > (1usize << 31) {
++            return None;
++        }
++        Some(Self {
++            words,
++            mask: (words.len() - 1) as u32,
++        })
++    }
++
++    /// Read a word, wrapping the index by the table's power-of-two size.
++    #[inline(always)]
++    pub fn word(self, index: u32) -> u32 {
++        self.words[(index & self.mask) as usize]
++    }
++}

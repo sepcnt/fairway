@@ -1,0 +1,66 @@
+--- a/fearless_simd/src/lib.rs
++++ b/fearless_simd/src/lib.rs
+@@ -984,6 +984,11 @@
+ pub use avx512_bf16::Avx512Bf16;
+ 
+ #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
++mod avx512_scalef;
++#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
++pub use avx512_scalef::Avx512Scale;
++
++#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+ mod aes;
+ #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+ pub use aes::{Aes, AesBlock};
+--- /dev/null
++++ b/fearless_simd/src/avx512_scalef.rs
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++
++#[cfg(target_arch = "x86")]
++use core::arch::x86 as arch;
++#[cfg(target_arch = "x86_64")]
++use core::arch::x86_64 as arch;
++
++use crate::{Avx512, ExtractToken, SimdInto, f32x4, f32x8, f32x16, f64x2, f64x4, f64x8};
++
++/// AVX-512 floating-point exponent scaling.
++pub trait Avx512Scale: Copy {
++    /// Multiply by two to the power of the floor of each exponent lane.
++    ///
++    /// This uses the hardware SCALEF instruction, including IEEE overflow
++    /// and subnormal rounding for finite inputs.
++    fn mul_by_floor_pow2(self, exponent: Self) -> Self;
++}
++
++macro_rules! scalef {
++    ($(($vec:ident, $reg:ident, $op:ident, $kernel:ident)),+ $(,)?) => {
++        $(
++            impl Avx512Scale for $vec<Avx512> {
++                #[inline(always)]
++                fn mul_by_floor_pow2(self, exponent: Self) -> Self {
++                    // SAFETY: the operands carry the exact AVX-512 token.
++                    unsafe { $kernel(self, exponent) }
++                }
++            }
++
++            #[target_feature(enable = "avx512f,avx512vl")]
++            #[inline]
++            unsafe fn $kernel(x: $vec<Avx512>, e: $vec<Avx512>) -> $vec<Avx512> {
++                let token = x.token();
++                let a: arch::$reg = x.into();
++                let b: arch::$reg = e.into();
++                arch::$op(a, b).simd_into(token)
++            }
++        )+
++    };
++}
++
++scalef! {
++    (f32x4, __m128, _mm_scalef_ps, scalef_f32x4),
++    (f32x8, __m256, _mm256_scalef_ps, scalef_f32x8),
++    (f32x16, __m512, _mm512_scalef_ps, scalef_f32x16),
++    (f64x2, __m128d, _mm_scalef_pd, scalef_f64x2),
++    (f64x4, __m256d, _mm256_scalef_pd, scalef_f64x4),
++    (f64x8, __m512d, _mm512_scalef_pd, scalef_f64x8),
++}
