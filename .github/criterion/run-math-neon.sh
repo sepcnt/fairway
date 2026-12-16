@@ -3,6 +3,7 @@ set -euo pipefail
 
 family=$1
 before=${2-}
+production=("crates/fairway/src/math/$family" "crates/fairway/src/math/$family.rs")
 case "$family" in
     exp)
         title=MathExp
@@ -22,6 +23,13 @@ case "$family" in
         expected=8
         shim=(benches/highway/algo-shim/src/math_hyper.rs benches/highway/algo-shim/src/math_hyper_packet.rs)
         ;;
+    tan)
+        title=MathTan
+        filter='^math-tan-simd/NEON/(Tan|FastTan)/(f32x4|f64x2)/(Fairway|Highway)$'
+        expected=8
+        shim=(benches/highway/algo-shim/src/math_tan.rs benches/highway/algo-shim/src/math_tan_packet.rs)
+        production=(crates/fairway/src/math/trig)
+        ;;
     *) echo "Unknown NEON math family: $family" >&2; exit 2 ;;
 esac
 
@@ -29,7 +37,7 @@ if [[ $before =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$before^{commit}" 2>/dev/
     git diff --quiet "$before" HEAD -- .github/criterion/run-math-neon.sh \
         benches/algo/benches/math.rs "benches/highway/math-$family-fixture.cc" \
         "benches/highway/original-math-$family.cc" "${shim[@]}" benches/highway/CMakeLists.txt \
-        "crates/fairway/src/math/$family" upstream/fearless_simd upstream/highway; then
+        "${production[@]}" upstream/fearless_simd upstream/highway; then
     echo "NEON $title inputs unchanged."
     exit 0
 fi

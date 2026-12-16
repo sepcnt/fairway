@@ -105,32 +105,6 @@ mod encode_packets {
         a | b | c | d
     }
 
-    /// Encode two adjacent four-triple tiles per iteration. The second
-    /// load uses four lookahead bytes, all within the current input.
-    #[inline(always)]
-    pub(super) fn double_tiles<S: Simd>(s: S, input: &[u8], output: &mut [u8]) -> usize {
-        use fearless_simd::{u8x16, u8x32, u32x8};
-
-        let expand = u8x32::block_splat(u8x16::load_array(s, EXPAND));
-        let offsets = u8x32::block_splat(u8x16::load_array(s, OFFSETS.map(|x| x as u8)));
-        let letters = u8x32::splat(s, 13);
-        let (destinations, _) = output.as_chunks_mut::<32>();
-        for (src, dst) in input.windows(28).step_by(24).zip(destinations) {
-            let lo = u8x16::from_slice(s, &src[..16]);
-            let hi = u8x16::from_slice(s, &src[12..]);
-            let triples = lo
-                .combine(hi)
-                .swizzle_dyn_within_blocks(expand)
-                .bitcast::<u32x8<_>>();
-            let sextets = sextets(triples).bitcast::<u8x32<_>>();
-            let class = sextets
-                .simd_lt(26u8)
-                .select(letters, sextets.saturating_sub(51u8));
-            (sextets + offsets.swizzle_dyn_within_blocks(class)).store_slice(dst);
-        }
-        ((input.len() - 28) / 24 + 1) * 24
-    }
-
     #[cfg(any(
         all(target_arch = "aarch64", target_endian = "little"),
         all(target_arch = "wasm32", target_feature = "simd128")
@@ -141,42 +115,57 @@ mod encode_packets {
         s.vectorize(
             #[inline(always)]
             || {
-                let prefix = if input.len() >= 28 {
-                    double_tiles(s, input, output)
-                } else {
-                    0
-                };
-                let remaining = &input[prefix..];
-                let Some(block) = remaining.first_chunk::<16>() else {
-                    return prefix;
-                };
-                // Fewer than 28 source bytes remain. At most one full-width
-                // load can encode another four triples without overreading.
                 let expand = u8x16::load_array(s, EXPAND);
                 let offsets = u8x16::load_array(s, OFFSETS.map(|delta| delta as u8));
-                let triples = u8x16::load_array_ref(s, block)
-                    .swizzle_dyn(expand)
-                    .bitcast::<u32x4<_>>();
-                let packed = sextets(triples).bitcast::<u8x16<_>>();
-                let class = packed
-                    .simd_lt(26u8)
-                    .select(u8x16::splat(s, 13), packed.saturating_sub(51u8));
-                let start = prefix / 3 * 4;
-                (packed + offsets.swizzle_dyn(class)).store_slice(&mut output[start..start + 16]);
-                prefix + 12
+                let letters = u8x16::splat(s, 13);
+                let (destinations, _) = output.as_chunks_mut::<16>();
+                // Consume four triples per tile. The scalar suffix handles
+                // a last tile without a full-width load and any padding.
+                for (src, dst) in input.windows(16).step_by(12).zip(destinations) {
+                    let packed = u8x16::from_slice(s, src)
+                        .swizzle_dyn(expand)
+                        .bitcast::<u32x4<_>>();
+                    let packed = sextets(packed).bitcast::<u8x16<_>>();
+                    let class = packed
+                        .simd_lt(26u8)
+                        .select(letters, packed.saturating_sub(51u8));
+                    (packed + offsets.swizzle_dyn(class)).store_slice(dst);
+                }
             },
-        )
+        );
+        ((input.len() - 16) / 12 + 1) * 12
     }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn encode_avx2(s: fearless_simd::Avx2, input: &[u8], output: &mut [u8]) -> usize {
-    use fearless_simd::Simd;
+    use fearless_simd::{prelude::*, u8x16, u8x32, u32x8};
 
+    // Each 128-bit half expands its own four triples. The two loads
+    // consume 24 bytes, with four readable lookahead bytes between tiles.
+    let blocks = (input.len() - 28) / 24 + 1;
     s.vectorize(
         #[inline(always)]
-        || encode_packets::double_tiles(s, input, output),
-    )
+        || {
+            let expand = u8x32::block_splat(u8x16::load_array(s, encode_packets::EXPAND));
+            let offsets = encode_packets::OFFSETS.map(|x| x as u8);
+            let offsets = u8x32::block_splat(u8x16::load_array(s, offsets));
+            let (destinations, _) = output.as_chunks_mut::<32>();
+            for (src, dst) in input.windows(28).step_by(24).zip(destinations) {
+                let lo = u8x16::from_slice(s, &src[..16]);
+                let hi = u8x16::from_slice(s, &src[12..]);
+                let triples = lo
+                    .combine(hi)
+                    .swizzle_dyn_within_blocks(expand)
+                    .bitcast::<u32x8<_>>();
+                let sextets = encode_packets::sextets(triples).bitcast::<u8x32<_>>();
+                let class = sextets.saturating_sub(51u8);
+                let class = sextets.simd_lt(26u8).select(u8x32::splat(s, 13), class);
+                (sextets + offsets.swizzle_dyn_within_blocks(class)).store_slice(dst);
+            }
+        },
+    );
+    blocks * 24
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

@@ -188,6 +188,18 @@ jobs:
           name: criterion-neon-hyper
           path: ${{ runner.temp }}/math-hyper/
           if-no-files-found: ignore
+      - name: Original tangent accuracy and Criterion on NEON
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-math-neon.sh tan "$BEFORE"
+      - name: Upload NEON tangent original results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-tan
+          path: ${{ runner.temp }}/math-tan/
+          if-no-files-found: ignore
       - name: Original Criterion on NEON
         id: neon
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
@@ -378,16 +390,4 @@ jobs:
         with:
           name: criterion-neon-sort-raw-f32-comparison
           path: ${{ runner.temp }}/neon-sort-f32-partition-ab/
-          if-no-files-found: ignore
-      - name: Compare NEON Base64 encode with stock on the same runner
-        if: ${{ !cancelled() && steps.base64-neon.outcome == 'success' }}
-        env:
-          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/compare-neon.sh base64 "$BEFORE"
-      - name: Upload NEON Base64 encode comparison
-        if: ${{ always() && runner.os == 'macOS' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: criterion-neon-base64-encode-comparison
-          path: ${{ runner.temp }}/neon-base64-ab/
           if-no-files-found: ignore
