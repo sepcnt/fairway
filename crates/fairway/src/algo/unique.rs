@@ -92,6 +92,9 @@ macro_rules! integers {
     (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, halfwords) => {
         $s.vectorize(|| unique_neon_halfwords::<<fearless_simd::Neon as Simd>::$vector>($s, $input))
     };
+    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, qwords) => {
+        $s.vectorize(|| unique_neon_qwords($s, bytemuck::cast_slice_mut($input)))
+    };
     (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, words) => {
         $s.vectorize(|| unique_neon_words($s, bytemuck::cast_slice_mut($input)))
     };
@@ -104,8 +107,8 @@ integers! {
     u16 => u16s, avx512 = 31, neon = halfwords;
     i32 => i32s, avx2 = 7, neon = words;
     u32 => u32s, avx2 = 7, neon = words;
-    i64 => i64s, avx2 = 3, avx512 = qwords;
-    u64 => u64s, avx2 = 3, avx512 = qwords;
+    i64 => i64s, avx2 = 3, avx512 = qwords, neon = qwords;
+    u64 => u64s, avx2 = 3, avx512 = qwords, neon = qwords;
 }
 
 #[inline(always)]
@@ -529,6 +532,68 @@ fn unique_neon_words(s: fearless_simd::Neon, input: &mut [u32]) -> usize {
         let row = u32x4::from_slice(s, &input[read..read + PACKET]);
         let heads = row.simd_ne(previous.slide::<{ PACKET - 1 }>(row));
         written += store_row::<_, u32x4<_>>((row, heads), &mut input[written..written + PACKET]);
+        previous = row;
+        read += PACKET;
+    }
+    finish_tail(input, read, written, previous[PACKET - 1])
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn unique_neon_qwords(s: fearless_simd::Neon, input: &mut [u64]) -> usize {
+    use fearless_simd::{u64x2, u64x8};
+
+    const BLOCK: usize = 8;
+    const PACKET: usize = 2;
+    if input.len() <= BLOCK {
+        return unique_vectors::<_, u64x2<_>>(s, input);
+    }
+
+    let first = input[0];
+    let anchor = u64x8::splat(s, first);
+    let (mut read, mut written) = (1, 1);
+    let second = loop {
+        let Some(block) = input[read..].first_chunk::<BLOCK>() else {
+            return finish_tail(input, read, written, first);
+        };
+        let row = u64x8::from_slice(s, block);
+        let different = row.simd_ne(anchor);
+        if different.any_true() {
+            break row[different.to_bitmask().trailing_zeros() as usize];
+        }
+        read += BLOCK;
+    };
+
+    let other = u64x8::splat(s, second);
+    let mut previous = anchor;
+    let one = u64x8::splat(s, 1);
+    let zero = u64x8::splat(s, 0);
+    while let Some(block) = input[read..].first_chunk::<BLOCK>() {
+        let row = u64x8::from_slice(s, block);
+        if !(row.simd_eq(anchor) | row.simd_eq(other)).all_true() {
+            break;
+        }
+        // Four physical NEON packets contribute to one reduction. The
+        // two-value prefix's surviving keys alternate, so store it once.
+        let heads = row.simd_ne(previous.slide::<{ BLOCK - 1 }>(row));
+        written += heads.select(one, zero).reduce_sum() as usize;
+        previous = row;
+        read += BLOCK;
+    }
+    if written != read && written != 1 {
+        let (rows, tail) = input[..written].as_chunks_mut::<BLOCK>();
+        let pattern = u64x8::from_fn(s, |i| if i % 2 == 0 { first } else { second });
+        for row in rows {
+            pattern.store_slice(row);
+        }
+        tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
+    }
+
+    let mut previous = u64x2::splat(s, previous[BLOCK - 1]);
+    while let Some(packet) = input[read..].first_chunk::<PACKET>() {
+        let row = u64x2::from_slice(s, packet);
+        let heads = row.simd_ne(previous.slide::<{ PACKET - 1 }>(row));
+        written += store_row::<_, u64x2<_>>((row, heads), &mut input[written..written + PACKET]);
         previous = row;
         read += PACKET;
     }

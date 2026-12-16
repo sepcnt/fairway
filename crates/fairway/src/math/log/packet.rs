@@ -17,19 +17,14 @@ macro_rules! log_packets {
                 1 => core::$t::consts::LOG2_E,
                 _ => core::$t::consts::LOG10_E,
             };
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             let native_width = if P.len() == 4 {
                 matches!(V::LEN, 4 | 8)
             } else {
                 !FAST && V::LEN == 8
             };
-            #[cfg(target_arch = "aarch64")]
-            let native_width = FAST
-                && V::LEN * core::mem::size_of::<$t>() == 16
-                && matches!(x.token().level(), fearless_simd::Level::Neon(_));
-            #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
-            let native_width = false;
-            if SUBNORMALS && native_width {
+            if cfg!(any(target_arch = "x86", target_arch = "x86_64"))
+                && SUBNORMALS && native_width
+            {
                 use fearless_simd::prelude::*;
                 // A full positive-normal packet needs neither subnormal
                 // rescaling nor the exceptional result blends.
@@ -156,6 +151,22 @@ macro_rules! log_packets {
                 && regular_log1p_packet::<S, V>(y)
             {
                 return log * (x / (y - 1.0));
+            }
+            #[cfg(target_arch = "aarch64")]
+            if !FAST
+                && P.len() == 4
+                && V::LEN == 4
+                && matches!(x.token().level(), fearless_simd::Level::Neon(_))
+                && regular_log1p_packet::<S, V>(y)
+            {
+                use fearless_simd::prelude::*;
+                let denominator = y - one;
+                // The accepted packet is finite, positive in 1+x, and
+                // free of zero denominators. Equal numerator and denominator imply a unit correction.
+                if x.simd_eq(denominator).all_true() {
+                    return log;
+                }
+                return log * (x / denominator);
             }
             finish_log1p::<S, V>(x, y, log)
         }

@@ -3,7 +3,7 @@ set -euo pipefail
 
 scope=${1:?expected unique, unique-words, unique-bytes, base64, base64-decode, byte-compress partition4, sort-leaf32 or exp-f64}
 case $scope in
-    unique|unique-words|unique-bytes)
+    unique|unique-words|unique-bytes|unique-qwords)
         bench=algo
         fixture=algo
         source=crates/fairway/src/algo/unique.rs
@@ -11,6 +11,7 @@ case $scope in
         case $scope in
             unique-words) lane=i32; report_dir=neon-i32-unique-ab ;;
             unique-bytes) lane=u8; report_dir=neon-u8-unique-ab ;;
+            unique-qwords) lane=i64; report_dir=neon-i64-unique-ab ;;
             *) lane=i16; report_dir=neon-unique-ab ;;
         esac
         title="$lane Unique"
@@ -87,6 +88,17 @@ case $scope in
         prefix='math-log-simd/NEON/'
         filter='^math-log-simd/NEON/FastLog/(f32x4|f64x2)/(Fairway|Highway)$'
         pairs=2
+        ;;
+    log1p-f32)
+        bench=math
+        fixture=math_log
+        source=crates/fairway/src/math/log/packet.rs
+        data_dir=math-log
+        report_dir=neon-log1p-f32-ab
+        title='ordinary f32 Log1p'
+        prefix='math-log-simd/NEON/'
+        filter='^math-log-simd/NEON/Log1p/f32x4/(Fairway|Highway)$'
+        pairs=1
         ;;
     exp-f64)
         bench=math
@@ -205,7 +217,7 @@ from summarize import BASE64_CASE, CASE, MATH_EXP_CASE, MATH_LOG_CASE, SORT_CASE
 
 report, candidate = map(Path, sys.argv[1:3])
 bench, title, prefix, pairs, scope = sys.argv[3:]
-math_pattern = MATH_LOG_CASE if scope == "log-fast" else MATH_EXP_CASE
+math_pattern = MATH_LOG_CASE if scope in ("log-fast", "log1p-f32") else MATH_EXP_CASE
 pattern = {"algo": CASE, "base64": BASE64_CASE, "math": math_pattern, "sort": SORT_CASE}[bench]
 unit, scale = ("ns", 1) if bench == "math" else ("ms", 1e6)
 base = measurements(report / "baseline" / "NEON", pattern)
