@@ -39,6 +39,11 @@ jobs:
         run: |
           compile_only=$(bash .github/criterion/run-iguana-neon.sh --compile-only)
           echo "compile_only=$compile_only" >> "$GITHUB_OUTPUT"
+      - name: Classify a focused Base64 retest
+        id: base64-retest
+        run: |
+          enabled=$(bash .github/criterion/run-base64-retest-neon.sh --detect)
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
       - name: Stable Rust and submodule patches
         id: bootstrap
         run: |
@@ -231,16 +236,16 @@ jobs:
           if-no-files-found: ignore
       - name: Original Criterion on NEON
         id: neon
-        if: ${{ steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         run: bash .github/criterion/run-algo.sh NEON
       - name: Original Criterion on AVX2
-        if: ${{ steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
         run: bash .github/criterion/run-algo.sh AVX2
       - name: Original Criterion on native AVX3
-        if: ${{ steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
         run: bash .github/criterion/run-algo.sh native-avx3
       - name: Write the paired Criterion report
-        if: ${{ steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() }}
+        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() }}
         env:
           PLATFORM: ${{ matrix.platform }}
         run: python3 .github/criterion/summarize.py "$RUNNER_TEMP/criterion" "$PLATFORM" >> "$GITHUB_STEP_SUMMARY"
@@ -307,10 +312,15 @@ jobs:
           FAIRWAY_BENCH_ISA: NEON
           FAIRWAY_BENCH_FIXTURE: ${{ runner.temp }}/highway/libfairway_base64_fixture.dylib
           CRITERION_HOME: ${{ runner.temp }}/base64/NEON
+          BASE64_RETEST: ${{ steps.base64-retest.outputs.enabled }}
         run: |
           set -o pipefail
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
           cmake --build "$RUNNER_TEMP/highway" --target fairway_base64_fixture --parallel
+          if [[ $BASE64_RETEST == true ]]; then
+            bash .github/criterion/run-base64-retest-neon.sh
+            exit 0
+          fi
           mkdir -p "$CRITERION_HOME"
           baseline=$(git show -s --format='%(trailers:key=Base64-Compare,valueonly)' HEAD)
           if [[ $baseline =~ ^[0-9a-f]{40}$ ]] &&
@@ -336,8 +346,15 @@ jobs:
           name: criterion-neon-base64-encode-comparison
           path: ${{ runner.temp }}/neon-base64-ab/
           if-no-files-found: ignore
+      - name: Upload original NEON Base64 drift retest
+        if: ${{ always() && runner.os == 'macOS' && steps.base64-retest.outputs.enabled == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-base64-drift-retest
+          path: ${{ runner.temp }}/neon-base64-retest/
+          if-no-files-found: ignore
       - name: Original BitPack Criterion on NEON
-        if: ${{ steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           FAIRWAY_BENCH_ISA: NEON
           FAIRWAY_BENCH_FIXTURE: ${{ runner.temp }}/highway/libfairway_bit_pack_fixture.dylib
@@ -360,7 +377,7 @@ jobs:
           if-no-files-found: ignore
       - name: Original single-thread Sort Criterion on NEON
         id: sort-neon
-        if: ${{ steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-sort-neon.sh "$BEFORE"
