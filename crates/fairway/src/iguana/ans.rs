@@ -21,10 +21,7 @@ impl Model {
     /// Normalize observed symbol frequencies to the Iguana model precision.
     pub fn from_data(input: &[u8]) -> Option<Self> {
         let len = u32::try_from(input.len()).ok()?;
-        let mut counts = [0u32; ALPHABET];
-        for &byte in input {
-            counts[byte as usize] += 1;
-        }
+        let counts = histogram(input);
         let mut frequency = [0; ALPHABET];
         if len == 0 {
             frequency[254..].fill(TOTAL / 2);
@@ -86,6 +83,38 @@ impl Model {
         output[end] = 0;
         Some(end + 1)
     }
+}
+
+fn histogram(input: &[u8]) -> [u32; ALPHABET] {
+    let mut a = [0; ALPHABET];
+    if input.len() < 4 * ALPHABET {
+        for &byte in input {
+            a[byte as usize] += 1;
+        }
+        return a;
+    }
+
+    // As in Highway's Iguana, independent counters let repeated symbols
+    // advance four accumulators instead of waiting on one store chain.
+    let [mut b, mut c, mut d] = [[0; ALPHABET]; 3];
+    let (blocks, tail) = input.as_chunks::<8>();
+    for &[s0, s1, s2, s3, s4, s5, s6, s7] in blocks {
+        a[s0 as usize] += 1;
+        b[s1 as usize] += 1;
+        c[s2 as usize] += 1;
+        d[s3 as usize] += 1;
+        a[s4 as usize] += 1;
+        b[s5 as usize] += 1;
+        c[s6 as usize] += 1;
+        d[s7 as usize] += 1;
+    }
+    for &byte in tail {
+        a[byte as usize] += 1;
+    }
+    for ((a, b), (c, d)) in a.iter_mut().zip(b).zip(c.into_iter().zip(d)) {
+        *a += b + c + d;
+    }
+    a
 }
 
 fn write_bits(output: &mut [u8], bit: usize, value: u32, count: usize) {

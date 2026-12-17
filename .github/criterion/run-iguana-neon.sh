@@ -2,7 +2,6 @@
 set -euo pipefail
 
 before=${1-}
-encoder=crates/fairway/src/iguana/encode.rs
 candidate=$(git rev-parse HEAD)
 verified=$(git show -s --format='%(trailers:key=Iguana-Verified,valueonly)' "$candidate")
 # A performance-only revert can reuse the recorded original result if the
@@ -23,10 +22,10 @@ if [[ $before =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$before^{commit}" 2>/dev/
         echo 'NEON Iguana inputs unchanged.'
         exit 0
     fi
-    if ! git diff --quiet "$before" HEAD -- "$encoder" &&
-        git diff --quiet "$before" HEAD -- crates upstream benches ":(exclude)$encoder"; then
-        ab=true
-    fi
+    source=$(git diff --name-only "$before" HEAD -- Cargo.toml Cargo.lock crates upstream benches)
+    case "$source" in
+        crates/fairway/src/iguana/encode.rs|crates/fairway/src/iguana/ans.rs) ab=true ;;
+    esac
 fi
 [[ $(uname -s)-$(uname -m) == Darwin-arm64 ]]
 
@@ -79,20 +78,21 @@ if "$ab"; then
     candidate_shim="$scratch/candidate.a"
     mkdir "$stock"
     restore_candidate() {
-        git show "$candidate:$encoder" > "$encoder"
+        git show "$candidate:$source" > "$source"
         if [[ -f $candidate_fixture ]]; then mv -f "$candidate_fixture" "$fixture"; fi
         if [[ -f $candidate_shim ]]; then mv -f "$candidate_shim" "$shim"; fi
     }
     trap restore_candidate EXIT
     mv "$fixture" "$candidate_fixture"
     mv "$shim" "$candidate_shim"
-    git show "$before:$encoder" > "$encoder"
+    git show "$before:$source" > "$source"
     cargo +stable build --locked --release -p fairway-highway-algo-shim
     cmake --build "$RUNNER_TEMP/highway" --target fairway_iguana_fixture --parallel
     mv "$fixture" "$stock_fixture"
     restore_candidate
     trap - EXIT
-    printf 'stock_encoder=%s\nstock_fixture_bytes=%s\n' "$before" "$(stat -f '%z' "$stock_fixture")" \
+    printf 'stock_encoder=%s\ncompared_source=%s\nstock_fixture_bytes=%s\n' \
+        "$before" "$source" "$(stat -f '%z' "$stock_fixture")" \
         >> "$report/provenance.txt"
 
     for placement in {1..5}; do
