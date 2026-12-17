@@ -89,12 +89,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target = match isa.as_str() {
         "AVX2" => 1_i64 << 9,
         "AVX3_ZEN4" => 1_i64 << 6,
+        "NEON" => 1_i64 << 28,
         _ => return Err("unsupported original target".into()),
     };
     let matching_simd = match (isa.as_str(), fairytile::dispatch::Tier::best()) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         ("AVX2", fairytile::dispatch::Tier::Avx2(_))
         | ("AVX3_ZEN4", fairytile::dispatch::Tier::Avx512(_)) => true,
+        #[cfg(target_arch = "aarch64")]
+        ("NEON", fairytile::dispatch::Tier::Neon(_)) => true,
         _ => false,
     };
     let scalar = match fairway.as_str() {

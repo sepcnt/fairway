@@ -150,6 +150,18 @@ jobs:
           if [[ -n $CPP_CACHE ]]; then
             ccache --show-stats
           fi
+      - name: Original integer hash acceptance and Criterion on NEON
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-integer-hash-neon.sh "$BEFORE"
+      - name: Upload NEON integer hash original results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-integer-hash
+          path: ${{ runner.temp }}/integer-hash/
+          if-no-files-found: ignore
       - name: Original Exp accuracy and Criterion on NEON
         id: exp-neon
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
@@ -395,19 +407,17 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-          LEMAC_CONTROL: f6e1e5e35bfd3f0bc6d0ba18f74492648945b4d6
-        run: bash .github/criterion/run-lemac-neon.sh "$BEFORE" "$LEMAC_CONTROL"
+        run: |
+          compared="$BEFORE"
+          if [[ $compared == 328f9c51bbefc6f33b17e4f813d6173820a04e2a ]]; then
+            # The removed x2 experiment exactly restores that commit's parent.
+            compared=$(git rev-parse "$compared^")
+          fi
+          bash .github/criterion/run-lemac-neon.sh "$compared"
       - name: Upload NEON LeMac original results
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: criterion-neon-lemac
           path: ${{ runner.temp }}/lemac/
-          if-no-files-found: ignore
-      - name: Upload NEON LeMac x2 comparison
-        if: ${{ always() && runner.os == 'macOS' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: criterion-neon-lemac-x2-comparison
-          path: ${{ runner.temp }}/neon-lemac-x2-ab/
           if-no-files-found: ignore

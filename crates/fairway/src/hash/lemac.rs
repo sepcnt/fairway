@@ -13,8 +13,6 @@ const ZERO: Block = [0; 16];
 const WORDS: usize = 9;
 const MAX_ROUNDS: usize = 10;
 const MAX_BUFFER: usize = 256;
-#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-const NEON_PASS_BYTES: usize = 8 * 1024;
 const PI: Block = [
     0x24, 0x3f, 0x6a, 0x88, 0x85, 0xa3, 0x08, 0xd3, 0x13, 0x19, 0x8a, 0x2e, 0x03, 0x70, 0x73, 0x44,
 ];
@@ -86,39 +84,12 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
                     |pair| self.hash_pair(aes, pair, nonce, input),
                 );
             }
-            #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-            if S == 2 && input.len() >= NEON_PASS_BYTES {
-                return aes.vectorize(
-                    #[inline(always)]
-                    |aes| self.hash_neon_multipass(aes, nonce, input),
-                );
-            }
             return aes.vectorize(
                 #[inline(always)]
                 |aes| Accumulator::finish(aes, self, &self.init, None, nonce, input),
             );
         }
         self.hash_scalar(nonce, input)
-    }
-
-    // NEON holds one AES stripe per register. Like Highway's narrow-vector
-    // pass, read both stripes of each cache tile before advancing the input.
-    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-    #[inline(always)]
-    fn hash_neon_multipass(&self, aes: fearless_simd::Aes, nonce: Block, input: &[u8]) -> Block {
-        let whole = input.len() & !(NEON_PASS_BYTES - 1);
-        let mut accum = self.initial();
-        for tile in input[..whole].chunks_exact(NEON_PASS_BYTES) {
-            accum.absorb_with(aes, tile);
-        }
-        Accumulator::finish(
-            aes,
-            self,
-            &accum.words,
-            Some(&accum.delay),
-            nonce,
-            &input[whole..],
-        )
     }
 
     #[cfg(target_arch = "x86_64")]
