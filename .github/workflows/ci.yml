@@ -191,7 +191,17 @@ jobs:
       - name: Original Criterion on NEON
         id: neon
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
-        run: bash .github/criterion/run-algo.sh NEON
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+          WORD_STOCK: 5929d120b93d4fceea98758efadbf7d1baf9df3e
+        run: |
+          if [[ $BEFORE =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+              ! git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/algo/unique.rs &&
+              ! git diff --quiet "$WORD_STOCK" HEAD -- crates/fairway/src/algo/unique.rs; then
+            FAIRWAY_NEON_INTERLEAVE=1 bash .github/criterion/compare-neon.sh unique-words "$WORD_STOCK"
+          else
+            bash .github/criterion/run-algo.sh NEON
+          fi
       - name: Original Criterion on AVX2
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
         run: bash .github/criterion/run-algo.sh AVX2
@@ -379,11 +389,6 @@ jobs:
           name: criterion-neon-tan
           path: ${{ runner.temp }}/math-tan/
           if-no-files-found: ignore
-      - name: Compare NEON i32 Unique with stock on the same runner
-        if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.unique-validation.outcome == 'success' }}
-        env:
-          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/compare-neon.sh unique-words "$BEFORE"
       - name: Upload NEON i32 Unique comparison
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

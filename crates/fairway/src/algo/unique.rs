@@ -498,9 +498,9 @@ fn unique_neon_words(s: fearless_simd::Neon, input: &mut [u32]) -> usize {
             return finish_tail(input, read, written, first);
         }
         let row = u32x16::from_slice(s, &input[read..read + SCAN]);
-        let different = row.simd_ne(anchor);
-        if different.any_true() {
-            break row[different.to_bitmask().trailing_zeros() as usize];
+        let different = row.simd_ne(anchor).to_bitmask();
+        if different != 0 {
+            break row[different.trailing_zeros() as usize];
         }
         read += SCAN;
     };
@@ -508,18 +508,19 @@ fn unique_neon_words(s: fearless_simd::Neon, input: &mut [u32]) -> usize {
     // Count transitions across four NEON registers at once. Until the
     // first third key, no per-packet permutation or overlapping store is needed.
     let other = u32x16::splat(s, second);
-    let mut prior = anchor;
-    let one = u32x16::splat(s, 1);
-    let zero = u32x16::splat(s, 0);
+    let mut last_first = 1u32;
+    let live_lanes = (1u32 << SCAN) - 1;
     while let Some(block) = input[read..].first_chunk::<SCAN>() {
         let row = u32x16::from_slice(s, block);
-        if !(row.simd_eq(anchor) | row.simd_eq(other)).all_true() {
+        let is_first = row.simd_eq(anchor);
+        if !(is_first | row.simd_eq(other)).all_true() {
             break;
         }
-        // Count run heads across four registers without a shifted second load.
-        let heads = row.simd_ne(prior.slide::<{ SCAN - 1 }>(row));
-        written += heads.select(one, zero).reduce_sum() as usize;
-        prior = row;
+        // In a two-key block, a membership-bit transition is exactly a run head.
+        let bits = is_first.to_bitmask() as u32;
+        let heads = (bits ^ ((bits << 1) | last_first)) & live_lanes;
+        written += heads.count_ones() as usize;
+        last_first = bits >> (SCAN - 1);
         read += SCAN;
     }
     if written != read && written != 1 {

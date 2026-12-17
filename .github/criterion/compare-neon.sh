@@ -132,6 +132,10 @@ if git diff --quiet "$baseline" "$candidate" -- "${sources[@]}"; then
 fi
 [[ $(uname -s)-$(uname -m) == Darwin-arm64 ]]
 
+interleave=false
+if [[ $scope == unique-words && ${FAIRWAY_NEON_INTERLEAVE-} == 1 ]]; then
+    interleave=true
+fi
 report="$RUNNER_TEMP/$report_dir"
 candidate_data="$RUNNER_TEMP/$data_dir/NEON"
 export FAIRWAY_BENCH_ISA=NEON
@@ -147,14 +151,25 @@ if [[ $bench == math ]]; then
     export FAIRWAY_MATH_VARIANT="${fixture#math_}-native"
 fi
 export CRITERION_HOME="$report/baseline/NEON"
-test -d "$candidate_data"
+if "$interleave"; then
+    mkdir -p "$candidate_data"
+else
+    test -d "$candidate_data"
+fi
 mkdir -p "$CRITERION_HOME"
 printf 'baseline=%s\ncandidate=%s\nmodel=%s\n' "$baseline" "$candidate" \
     "$(sysctl -n machdep.cpu.brand_string)" > "$report/provenance.txt"
-candidate_bin=$(sed -nE "s/^ +Running benches\\/${bench}\\.rs \\((.*)\\)$/\\1/p" "$candidate_data/run.log")
-if [[ $bench == sort || $bench == math ]]; then
+if "$interleave"; then
+    cargo +stable bench --locked -p "$package" --bench "$bench" --no-run --message-format=json \
+        > "$report/candidate-build.jsonl"
     candidate_bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' \
-        "$RUNNER_TEMP/${data_dir%%/*}/build.jsonl")
+        "$report/candidate-build.jsonl")
+else
+    candidate_bin=$(sed -nE "s/^ +Running benches\\/${bench}\\.rs \\((.*)\\)$/\\1/p" "$candidate_data/run.log")
+    if [[ $bench == sort || $bench == math ]]; then
+        candidate_bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' \
+            "$RUNNER_TEMP/${data_dir%%/*}/build.jsonl")
+    fi
 fi
 if [[ -f $candidate_bin ]]; then
     printf 'candidate_binary_bytes=%s\n' "$(stat -f '%z' "$candidate_bin")" >> "$report/provenance.txt"
@@ -186,7 +201,22 @@ else
             git show "$revision:$path" > "$path"
         done
     }
-    trap 'install_sources "$candidate"' EXIT
+    if "$interleave"; then
+        tmp_bin=$(mktemp -d "$RUNNER_TEMP/fairway-i32.XXXXXX")
+        restore_interleave() {
+            install_sources "$candidate"
+            if [[ -f $tmp_bin/candidate ]]; then
+                mv -f -- "$tmp_bin/candidate" "$candidate_bin"
+            fi
+            rm -f -- "$tmp_bin/stock"
+            rmdir -- "$tmp_bin"
+        }
+        trap restore_interleave EXIT
+        # Keep the built candidate without copying it or compiling it twice.
+        mv -- "$candidate_bin" "$tmp_bin/candidate"
+    else
+        trap 'install_sources "$candidate"' EXIT
+    fi
     install_sources "$baseline"
 fi
 if [[ $bench == math ]]; then
@@ -205,9 +235,43 @@ test -x "$bin"
 printf 'baseline_binary_bytes=%s\n' "$(stat -f '%z' "$bin")" >> "$report/provenance.txt"
 "$bin" --list "$filter" > "$CRITERION_HOME/list"
 test "$(grep -c ': benchmark$' "$CRITERION_HOME/list")" = "$((2 * pairs))"
-"$bin" --bench "$filter" --noplot 2>&1 | tee "$CRITERION_HOME/run.log"
+if "$interleave"; then
+    mv -- "$bin" "$tmp_bin/stock"
+    install_sources "$candidate"
+    "$tmp_bin/candidate" --list "$filter" > "$candidate_data/i32-list"
+    cmp "$candidate_data/i32-list" "$CRITERION_HOME/list"
+    baseline_data="$CRITERION_HOME"
+    : > "$baseline_data/run.log"
+    : > "$candidate_data/run.log"
+    measure_case() {
+        local side=$1 destination=$2 workload=$3
+        printf '::group::NEON i32 Unique %s %s\n' "$side" "$workload"
+        CRITERION_HOME="$destination" "$tmp_bin/$side" --bench \
+            "^${workload}/(Fairway|Highway)$" --noplot 2>&1 | tee -a "$destination/run.log"
+        printf '::endgroup::\n'
+    }
+    case_index=0
+    while IFS= read -r workload; do
+        if (( case_index % 2 == 0 )); then
+            measure_case candidate "$candidate_data" "$workload"
+            measure_case stock "$baseline_data" "$workload"
+        else
+            measure_case stock "$baseline_data" "$workload"
+            measure_case candidate "$candidate_data" "$workload"
+        fi
+        case_index=$((case_index + 1))
+    done < <(sed -nE 's@/(Fairway|Highway): benchmark$@@p' "$baseline_data/list" | awk '!seen[$0]++')
+    test "$case_index" = "$pairs"
+    printf '::group::Remaining original NEON Criterion cases\n'
+    CRITERION_HOME="$candidate_data" "$tmp_bin/candidate" --bench \
+        '^algo/(copy-if/10000/NEON/|unique/10000/NEON/(u8|i16|i64)/)' --noplot 2>&1 |
+        tee -a "$candidate_data/run.log"
+    printf '::endgroup::\n'
+else
+    "$bin" --bench "$filter" --noplot 2>&1 | tee "$CRITERION_HOME/run.log"
+fi
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/criterion python3 - "$report" "$candidate_data" "$bench" "$title" "$prefix" "$pairs" "$scope" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/criterion python3 - "$report" "$candidate_data" "$bench" "$title" "$prefix" "$pairs" "$scope" "$interleave" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
 import csv
 import sys
 from pathlib import Path
@@ -216,7 +280,7 @@ from statistics import median
 from summarize import BASE64_CASE, CASE, MATH_EXP_CASE, MATH_LOG_CASE, SORT_CASE, measurements
 
 report, candidate = map(Path, sys.argv[1:3])
-bench, title, prefix, pairs, scope = sys.argv[3:]
+bench, title, prefix, pairs, scope, interleave = sys.argv[3:]
 math_pattern = MATH_LOG_CASE if scope in ("log-fast", "log1p-f32") else MATH_EXP_CASE
 pattern = {"algo": CASE, "base64": BASE64_CASE, "math": math_pattern, "sort": SORT_CASE}[bench]
 unit, scale = ("ns", 1) if bench == "math" else ("ms", 1e6)
@@ -235,7 +299,10 @@ if base.keys() != new.keys() or len(base) != int(pairs):
     raise SystemExit(f"The same {pairs} original {title} workloads must be present on both sides.")
 
 print(f"## macOS ARM64 · Original {title} A/B")
-print("One runner and the same pinned Highway fixture. Candidate data are reused from the NEON run above.")
+if interleave == "true":
+    print("On one runner, each original workload alternates stock/candidate order against the same pinned Highway fixture.")
+else:
+    print("One runner and the same pinned Highway fixture. Candidate data are reused from the NEON run above.")
 print("\n| Workload | Fairway stock → candidate | Candidate Fairway/Highway | Highway-adjusted change |")
 print("| --- | ---: | ---: | ---: |")
 ratios = []
