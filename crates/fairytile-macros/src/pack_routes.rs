@@ -73,9 +73,10 @@ pub(crate) fn compile(input: TokenStream) -> Expansion {
                     && unpack
                     && word == 16
                     && fields + 1 == word
-                    && let Some(tree) = gather_high_bits(routes, word, dst, fields)
+                    && let Some(rows) = high_bit_rows(routes, word, dst, fields)
                 {
                     let top = word - 1;
+                    let tree = concat_bits(&rows);
                     body.extend(quote! { #store!(#context; #dst; high_bits(#top, #tree)); });
                     continue;
                 }
@@ -92,7 +93,23 @@ pub(crate) fn compile(input: TokenStream) -> Expansion {
                     }
                     Some(quote! { (#src, #right, #left, #mask) })
                 });
-                body.extend(quote! { #store!(#context; #dst; #(#pieces,)*); });
+                let ordinary = quote! { #store!(#context; #dst; #(#pieces,)*); };
+                if gather_msb
+                    && unpack
+                    && word == 8
+                    && fields == 7
+                    && let Some(rows) = high_bit_rows(routes, word, dst, fields)
+                {
+                    let shifts = (1..=fields).rev();
+                    body.extend(quote! {
+                        #[cfg(target_arch = "aarch64")]
+                        #store!(#context; #dst; byte_spill(#((#rows, #shifts)),*));
+                        #[cfg(not(target_arch = "aarch64"))]
+                        { #ordinary }
+                    });
+                } else {
+                    body.extend(ordinary);
+                }
             }
             arms.extend(quote! { (#fields, #unpack) => { #body }, });
         }
@@ -100,14 +117,13 @@ pub(crate) fn compile(input: TokenStream) -> Expansion {
     Ok(quote! { match (#bits, #inverse) { #arms _ => ::core::unreachable!(), } })
 }
 
-// A spill row composed entirely of adjacent one-bit runs can use one
-// common MSB extraction and concatenate the bits in a balanced tree.
-fn gather_high_bits(
+// A spill row made entirely of packed MSBs can share one extraction rule.
+fn high_bit_rows(
     routes: &[fairytile_schedule::PackRoute],
     word: usize,
     row: usize,
     fields: usize,
-) -> Option<TokenStream> {
+) -> Option<Vec<usize>> {
     let mut parts: Vec<_> = routes
         .iter()
         .filter(|r| usize::from(r.raw_row) == row)
@@ -126,7 +142,7 @@ fn gather_high_bits(
         }
         rows.push(usize::from(route.packed_row));
     }
-    Some(concat_bits(&rows))
+    Some(rows)
 }
 
 fn concat_bits(rows: &[usize]) -> TokenStream {

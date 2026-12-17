@@ -14,6 +14,14 @@ macro_rules! join_high_bits {
 
 macro_rules! write_row {
     (($load:ident, $store:ident, $s:ident, $piece:ident, $bits:ident, $fitting:ident); $dst:literal;
+        byte_spill(($src:literal, $right:literal) $(, ($srcs:literal, $rights:literal))*)) => {{
+        // Only the top bit in each byte is live before shifting. The
+        // routed bits are disjoint, so halfword addition cannot carry.
+        let acc = (($load($src) & 0x80u8).bitcast::<<$s as Simd>::u16s>() >> $right as u32)
+            $(+ (($load($srcs) & 0x80u8).bitcast::<<$s as Simd>::u16s>() >> $rights as u32))*;
+        $store($dst, acc.bitcast());
+    }};
+    (($load:ident, $store:ident, $s:ident, $piece:ident, $bits:ident, $fitting:ident); $dst:literal;
         high_bits($top:literal, $tree:tt)) => {
         $store($dst, join_high_bits!(($load, $top); $tree));
     };

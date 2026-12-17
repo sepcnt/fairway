@@ -31,7 +31,14 @@ path = "../../algo/benches/unrolled-dot.rs"
 harness = false
 required-features = ["tutorial-ci"]
 
+[[bench]]
+name = "bit-pack-ci"
+path = "../../algo/benches/bit-pack.rs"
+harness = false
+required-features = ["bit-pack-ci"]
+
 [features]
+bit-pack-ci = []
 iguana-ci = []
 tutorial-ci = []
 bench-force-avx2 = ["internal-force-avx2"]

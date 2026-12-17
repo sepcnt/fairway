@@ -44,14 +44,18 @@ jobs:
         run: |
           enabled=$(bash .github/criterion/run-base64-retest-neon.sh --detect)
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
-      - name: Classify a focused NEON Unique comparison
-        id: unique-neon
+      - name: Classify focused NEON measurements
+        id: neon-focus
         run: |
           baseline=$(git show -s --format='%(trailers:key=Unique-Halfwords-Compare,valueonly)' HEAD)
           scope=unique-halfwords
           if [[ -z $baseline ]]; then
             baseline=$(git show -s --format='%(trailers:key=Unique-Qwords-Compare,valueonly)' HEAD)
-            scope=unique-qwords
+              scope=unique-qwords
+          fi
+          if [[ -z $baseline ]]; then
+            baseline=$(git show -s --format='%(trailers:key=BitPack7-Compare,valueonly)' HEAD)
+            scope=bit-pack7
           fi
           if [[ -n $baseline ]]; then
             echo "scope=$scope" >> "$GITHUB_OUTPUT"
@@ -162,6 +166,7 @@ jobs:
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
         env:
           CPP_CACHE: ${{ steps.cache-keys.outputs.cpp }}
+          NEON_SCOPE: ${{ steps.neon-focus.outputs.scope }}
         run: |
           cmake_args=()
           if [[ -n $CPP_CACHE ]]; then
@@ -171,12 +176,14 @@ jobs:
           fi
           cmake -S benches/highway -B "$RUNNER_TEMP/highway" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DHIGHWAY_SOURCE="$GITHUB_WORKSPACE/upstream/highway" "${cmake_args[@]}"
-          cmake --build "$RUNNER_TEMP/highway" --target fairway_algo_fixture --parallel
+          if [[ $NEON_SCOPE != bit-pack7 ]]; then
+            cmake --build "$RUNNER_TEMP/highway" --target fairway_algo_fixture --parallel
+          fi
           if [[ -n $CPP_CACHE ]]; then
             ccache --show-stats
           fi
       - name: Original integer hash acceptance and Criterion on NEON
-        if: ${{ steps.unique-neon.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-integer-hash-neon.sh "$BEFORE"
@@ -188,7 +195,7 @@ jobs:
           path: ${{ runner.temp }}/integer-hash/
           if-no-files-found: ignore
       - name: Original Iguana round trip and Criterion on NEON
-        if: ${{ steps.unique-neon.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-iguana-neon.sh "$BEFORE"
@@ -200,7 +207,7 @@ jobs:
           path: ${{ runner.temp }}/iguana/
           if-no-files-found: ignore
       - name: Original native NEON dot and sum tutorials
-        if: ${{ steps.unique-neon.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' && steps.iguana-scope.outputs.compile_only != 'true' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' && steps.iguana-scope.outputs.compile_only != 'true' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-tutorials-neon.sh "$BEFORE"
@@ -213,7 +220,7 @@ jobs:
           if-no-files-found: ignore
       - name: Original Exp accuracy and Criterion on NEON
         id: exp-neon
-        if: ${{ steps.unique-neon.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-math-neon.sh exp "$BEFORE"
@@ -226,7 +233,7 @@ jobs:
           if-no-files-found: ignore
       - name: Original Log accuracy and Criterion on NEON
         id: log-neon
-        if: ${{ steps.unique-neon.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-math-neon.sh log "$BEFORE"
@@ -238,7 +245,7 @@ jobs:
           path: ${{ runner.temp }}/math-log/
           if-no-files-found: ignore
       - name: Original hyperbolic accuracy and Criterion on NEON
-        if: ${{ steps.unique-neon.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-math-neon.sh hyper "$BEFORE"
@@ -251,16 +258,16 @@ jobs:
           if-no-files-found: ignore
       - name: Original Criterion on NEON
         id: neon
-        if: ${{ steps.unique-neon.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         run: bash .github/criterion/run-algo.sh NEON
       - name: Original Criterion on AVX2
-        if: ${{ steps.unique-neon.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
         run: bash .github/criterion/run-algo.sh AVX2
       - name: Original Criterion on native AVX3
-        if: ${{ steps.unique-neon.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
         run: bash .github/criterion/run-algo.sh native-avx3
       - name: Write the paired Criterion report
-        if: ${{ steps.unique-neon.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() }}
         env:
           PLATFORM: ${{ matrix.platform }}
         run: python3 .github/criterion/summarize.py "$RUNNER_TEMP/criterion" "$PLATFORM" >> "$GITHUB_STEP_SUMMARY"
@@ -304,13 +311,13 @@ jobs:
           cmake --build "$RUNNER_TEMP/highway" --target upstream_algo_unique_on_fairway --parallel
           "$RUNNER_TEMP/highway/upstream_algo_unique_on_fairway" "$target"
       - name: Compare original NEON Unique on the same runner
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.unique-neon.outputs.baseline != '' && steps.unique-validation.outcome == 'success' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.neon-focus.outputs.baseline != '' && steps.neon-focus.outputs.scope != 'bit-pack7' && steps.unique-validation.outcome == 'success' }}
         env:
-          UNIQUE_BASELINE: ${{ steps.unique-neon.outputs.baseline }}
-          UNIQUE_SCOPE: ${{ steps.unique-neon.outputs.scope }}
+          UNIQUE_BASELINE: ${{ steps.neon-focus.outputs.baseline }}
+          UNIQUE_SCOPE: ${{ steps.neon-focus.outputs.scope }}
         run: FAIRWAY_NEON_INTERLEAVE=1 bash .github/criterion/compare-neon.sh "$UNIQUE_SCOPE" "$UNIQUE_BASELINE"
       - name: Upload original NEON Unique comparison
-        if: ${{ always() && runner.os == 'macOS' && steps.unique-neon.outputs.baseline != '' }}
+        if: ${{ always() && runner.os == 'macOS' && steps.neon-focus.outputs.baseline != '' && steps.neon-focus.outputs.scope != 'bit-pack7' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: criterion-neon-unique-comparison
@@ -337,7 +344,7 @@ jobs:
           "$RUNNER_TEMP/highway/upstream_base64_on_fairway" NEON
       - name: Original Base64 Criterion on NEON
         id: base64-neon
-        if: ${{ steps.unique-neon.outputs.baseline == '' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && steps.base64-validation.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && steps.base64-validation.outcome == 'success' }}
         env:
           FAIRWAY_BENCH_ISA: NEON
           FAIRWAY_BENCH_FIXTURE: ${{ runner.temp }}/highway/libfairway_base64_fixture.dylib
@@ -384,8 +391,10 @@ jobs:
           path: ${{ runner.temp }}/neon-base64-retest/
           if-no-files-found: ignore
       - name: Original BitPack Criterion on NEON
-        if: ${{ steps.unique-neon.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ (steps.neon-focus.outputs.baseline == '' || steps.neon-focus.outputs.scope == 'bit-pack7') && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
+          BITPACK_SCOPE: ${{ steps.neon-focus.outputs.scope }}
+          BITPACK_BASELINE: ${{ steps.neon-focus.outputs.baseline }}
           FAIRWAY_BENCH_ISA: NEON
           FAIRWAY_BENCH_FIXTURE: ${{ runner.temp }}/highway/libfairway_bit_pack_fixture.dylib
           CRITERION_HOME: ${{ runner.temp }}/bit-pack/NEON
@@ -393,6 +402,10 @@ jobs:
           set -o pipefail
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
           cmake --build "$RUNNER_TEMP/highway" --target fairway_bit_pack_fixture --parallel
+          if [[ $BITPACK_SCOPE == bit-pack7 ]]; then
+            bash .github/criterion/run-bit-pack7-neon.sh "$BITPACK_BASELINE"
+            exit 0
+          fi
           mkdir -p "$CRITERION_HOME"
           cargo +stable bench --locked -p fairway-bench-algo --bench bit-pack -- \
             '^bit-pack/NEON/(u8/7|u16/11|u32/16|u64/33)/' --noplot 2>&1 |
@@ -407,7 +420,7 @@ jobs:
           if-no-files-found: ignore
       - name: Original single-thread Sort Criterion on NEON
         id: sort-neon
-        if: ${{ steps.unique-neon.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-sort-neon.sh "$BEFORE"
@@ -470,7 +483,7 @@ jobs:
           path: ${{ runner.temp }}/neon-sort-f32-partition-ab/
           if-no-files-found: ignore
       - name: Original tangent accuracy and Criterion on NEON
-        if: ${{ steps.unique-neon.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-math-neon.sh tan "$BEFORE"
@@ -482,7 +495,7 @@ jobs:
           path: ${{ runner.temp }}/math-tan/
           if-no-files-found: ignore
       - name: Original arctangent accuracy and Criterion on NEON
-        if: ${{ steps.unique-neon.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-math-neon.sh atan "$BEFORE"
@@ -494,7 +507,7 @@ jobs:
           path: ${{ runner.temp }}/math-atan/
           if-no-files-found: ignore
       - name: Original LeMac acceptance and Criterion on NEON AES
-        if: ${{ steps.unique-neon.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.neon-focus.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: |
