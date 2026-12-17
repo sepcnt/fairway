@@ -162,6 +162,18 @@ jobs:
           name: criterion-neon-integer-hash
           path: ${{ runner.temp }}/integer-hash/
           if-no-files-found: ignore
+      - name: Original Iguana round trip and Criterion on NEON
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-iguana-neon.sh "$BEFORE"
+      - name: Upload NEON Iguana original results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-iguana
+          path: ${{ runner.temp }}/iguana/
+          if-no-files-found: ignore
       - name: Original Exp accuracy and Criterion on NEON
         id: exp-neon
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}

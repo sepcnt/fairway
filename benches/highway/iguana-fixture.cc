@@ -72,8 +72,7 @@ HWY_AFTER_NAMESPACE();
 namespace hwy {
 HWY_EXPORT(IguanaDecodeStatic);
 namespace iguana_criterion {
-extern "C" bool fairway_iguana_select(bool avx2) {
-  const int64_t target = avx2 ? HWY_AVX2 : HWY_AVX3_ZEN4;
+extern "C" bool fairway_iguana_select(int64_t target) {
   if ((SupportedTargets() & HWY_TARGETS & target) == 0) return false;
   SetSupportedTargetsForTest(target);
   return true;
