@@ -27,3 +27,14 @@ pub fn isa() -> String {
 pub fn fixture(name: &str) -> Result<(PathBuf, String), &'static str> {
     Ok((fixture_path(name)?, isa()))
 }
+
+// Exact pinned Highway targets shared by the original dot and sum fixtures.
+#[allow(dead_code)]
+pub fn tutorial_target(isa: &str) -> Option<i64> {
+    Some(match isa {
+        "AVX2" => 1 << 9,
+        "AVX3_ZEN4" => 1 << 6,
+        "NEON" => 1 << 28,
+        _ => return None,
+    })
+}

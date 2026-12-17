@@ -44,6 +44,10 @@ INTEGER_HASH_CASE = re.compile(
 IGUANA_CASE = re.compile(
     r"(?P<key>(?P<kind>iguana)/dickens/(?P<isa>[^/]+)/.+)/(?P<engine>Fairway|Highway)$"
 )
+TUTORIAL_SIMD_CASE = re.compile(
+    r"(?P<key>(?P<kind>mixed-dot-tutorial|advanced-sum|unrolled-dot)/(?P<isa>[^/]+)/.+)"
+    r"/(?P<engine>Fairway|Highway)$"
+)
 SUITES = {
     "Algo": (CASE, EXPECTED_PAIRS),
     "Base64": (BASE64_CASE, {"test-derived": 5}),
@@ -51,6 +55,7 @@ SUITES = {
     "LeMac": (LEMAC_CASE, {"lemac": 16}),
     "IntegerHash": (INTEGER_HASH_CASE, {"integer-hash": 8}),
     "Iguana": (IGUANA_CASE, {"iguana": 7}),
+    "TutorialsSimd": (TUTORIAL_SIMD_CASE, {"mixed-dot-tutorial": 1, "advanced-sum": 2, "unrolled-dot": 3}),
     "Sort": (SORT_CASE, {"direct": 3}),
     "LargeSort": (SORT_CASE, {"parallel": 1}),
     "SortMicro": (SORT_CASE, {"base": 1, "partition": 2}),

@@ -179,6 +179,18 @@ jobs:
           name: criterion-neon-iguana
           path: ${{ runner.temp }}/iguana/
           if-no-files-found: ignore
+      - name: Original native NEON dot and sum tutorials
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' && steps.iguana-scope.outputs.compile_only != 'true' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-tutorials-neon.sh "$BEFORE"
+      - name: Upload original NEON dot and sum results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-tutorials
+          path: ${{ runner.temp }}/tutorials-neon/
+          if-no-files-found: ignore
       - name: Original Exp accuracy and Criterion on NEON
         id: exp-neon
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}

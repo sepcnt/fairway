@@ -32,6 +32,8 @@ pub extern "C" fn fairway_tutorial_native_target() -> i64 {
         fairytile::dispatch::Tier::Avx2(_) => 1 << 9,
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         fairytile::dispatch::Tier::Avx512(_) => 1 << 6,
+        #[cfg(target_arch = "aarch64")]
+        fairytile::dispatch::Tier::Neon(_) => 1 << 28,
         _ => 0,
     }
 }

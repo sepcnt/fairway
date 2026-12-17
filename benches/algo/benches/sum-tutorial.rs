@@ -28,11 +28,7 @@ mod support;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut c = Criterion::default().configure_from_args();
     let (path, isa) = support::fixture("sum_tutorial")?;
-    let target = match isa.as_str() {
-        "AVX2" => 1 << 9,
-        "AVX3_ZEN4" => 1 << 6,
-        _ => return Err("not an approved baseline target".into()),
-    };
+    let target = support::tutorial_target(isa.as_str()).ok_or("not an approved baseline target")?;
     // SAFETY: the fixture remains loaded until all benchmark states are dropped.
     let library = unsafe { Library::new(path)? };
     let prepare: Prepare = unsafe { *library.get(b"fairway_sum_tutorial_prepare")? };

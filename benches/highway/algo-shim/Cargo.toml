@@ -13,8 +13,27 @@ path = "../../algo/benches/iguana.rs"
 harness = false
 required-features = ["iguana-ci"]
 
+[[bench]]
+name = "mixed-tutorial-ci"
+path = "../../algo/benches/mixed-tutorial.rs"
+harness = false
+required-features = ["tutorial-ci"]
+
+[[bench]]
+name = "sum-tutorial-ci"
+path = "../../algo/benches/sum-tutorial.rs"
+harness = false
+required-features = ["tutorial-ci"]
+
+[[bench]]
+name = "unrolled-dot-ci"
+path = "../../algo/benches/unrolled-dot.rs"
+harness = false
+required-features = ["tutorial-ci"]
+
 [features]
 iguana-ci = []
+tutorial-ci = []
 bench-force-avx2 = ["internal-force-avx2"]
 internal-force-avx2 = ["fairway/internal-force-avx2"]
 
