@@ -30,7 +30,7 @@ pub fn all_unique<T: UniqueElement>(input: &[T]) -> bool {
 }
 
 macro_rules! integers {
-    ($($ty:ty => $vector:ident $(, avx2 = $shift2:literal)? $(, avx512 = $shift512:literal)?);+ $(;)?) => {$(
+    ($($ty:ty => $vector:ident $(, avx2 = $shift2:literal)? $(, avx512 = $shift512:literal)? $(, neon = $neon:ident)?);+ $(;)?) => {$(
         impl UniqueElement for $ty {}
         impl sealed::UniqueElement for $ty {
             #[inline]
@@ -39,7 +39,8 @@ macro_rules! integers {
                     s,
                     avx512 => integers!(@target Avx512, s, input, $ty, $vector $(, $shift512)?),
                     avx2 => integers!(@target Avx2, s, input, $ty, $vector $(, $shift2)?),
-                    portable => integers!(@general s, input, $ty, $vector),
+                    neon => integers!(@neon s, input, $ty, $vector $(, $neon)?),
+                    wasm => integers!(@general s, input, $ty, $vector),
                     scalar => unique_tail(input, 1, 1),
                 )
             }
@@ -72,6 +73,12 @@ macro_rules! integers {
     (@target $target:ident, $s:ident, $input:ident, $ty:ty, $vector:ident, $shift:literal) => {
         $s.vectorize(|| unique_shifted::<_, <fearless_simd::$target as Simd>::$vector, $shift>($s, $input))
     };
+    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident) => {
+        integers!(@general $s, $input, $ty, $vector)
+    };
+    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, qwords) => {
+        $s.vectorize(|| unique_neon_qwords($s, bytemuck::cast_slice_mut($input)))
+    };
 }
 
 integers! {
@@ -81,8 +88,8 @@ integers! {
     u16 => u16s, avx512 = 31;
     i32 => i32s;
     u32 => u32s;
-    i64 => i64s, avx2 = 3;
-    u64 => u64s, avx2 = 3;
+    i64 => i64s, avx2 = 3, neon = qwords;
+    u64 => u64s, avx2 = 3, neon = qwords;
 }
 
 #[inline(always)]
@@ -144,6 +151,69 @@ where
         read += width;
     }
     finish_tail(input, read, written, previous[width - 1])
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn unique_neon_qwords(s: fearless_simd::Neon, input: &mut [u64]) -> usize {
+    use fearless_simd::{u64x2, u64x8};
+
+    const BLOCK: usize = 8;
+    const PACKET: usize = 2;
+    if input.len() <= BLOCK {
+        return unique_vectors::<_, u64x2<_>>(s, input);
+    }
+
+    let first = input[0];
+    let anchor = u64x8::splat(s, first);
+    let (mut read, mut written) = (1, 1);
+    let second = loop {
+        let Some(block) = input[read..].first_chunk::<BLOCK>() else {
+            return finish_tail(input, read, written, first);
+        };
+        let row = u64x8::from_slice(s, block);
+        let different = row.simd_ne(anchor).to_bitmask();
+        if different != 0 {
+            break row[different.trailing_zeros() as usize];
+        }
+        read += BLOCK;
+    };
+
+    let other = u64x8::splat(s, second);
+    let mut last_first = 1u32;
+    let live_lanes = (1u32 << BLOCK) - 1;
+    while let Some(block) = input[read..].first_chunk::<BLOCK>() {
+        let row = u64x8::from_slice(s, block);
+        let is_first = row.simd_eq(anchor);
+        if !(is_first | row.simd_eq(other)).all_true() {
+            break;
+        }
+        // A membership transition is a run head in a two-key block.
+        // Keep the boundary bit for the next block or the unrestricted tail.
+        let bits = is_first.to_bitmask() as u32;
+        let heads = (bits ^ ((bits << 1) | last_first)) & live_lanes;
+        written += heads.count_ones() as usize;
+        last_first = bits >> (BLOCK - 1);
+        read += BLOCK;
+    }
+    if written != read && written != 1 {
+        let (rows, tail) = input[..written].as_chunks_mut::<BLOCK>();
+        let pattern = u64x8::from_fn(s, |i| if i % 2 == 0 { first } else { second });
+        for row in rows {
+            pattern.store_slice(row);
+        }
+        tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
+    }
+
+    let mut previous = u64x2::splat(s, if last_first != 0 { first } else { second });
+    while let Some(packet) = input[read..].first_chunk::<PACKET>() {
+        let row = u64x2::from_slice(s, packet);
+        let heads = row.simd_ne(previous.slide::<{ PACKET - 1 }>(row));
+        written += store_row::<_, u64x2<_>>((row, heads), &mut input[written..written + PACKET]);
+        previous = row;
+        read += PACKET;
+    }
+    finish_tail(input, read, written, previous[PACKET - 1])
 }
 
 #[inline(always)]
