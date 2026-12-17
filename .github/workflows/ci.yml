@@ -331,18 +331,6 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.cmake-cache.outputs.cache-primary-key }}
-      - name: Compare NEON i64 Unique with stock on the same runner
-        if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.unique-validation.outcome == 'success' }}
-        env:
-          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/compare-neon.sh unique-qwords "$BEFORE"
-      - name: Upload NEON i16 Unique comparison
-        if: ${{ always() && runner.os == 'macOS' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: criterion-neon-i64-unique-comparison
-          path: ${{ runner.temp }}/neon-i64-unique-ab/
-          if-no-files-found: ignore
       - name: Compare NEON byte compaction with stock on the same runner
         if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.unique-validation.outcome == 'success' }}
         env:
@@ -380,7 +368,6 @@ jobs:
           path: ${{ runner.temp }}/neon-sort-f32-partition-ab/
           if-no-files-found: ignore
       - name: Original tangent accuracy and Criterion on NEON
-        id: tan-neon
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
@@ -392,15 +379,15 @@ jobs:
           name: criterion-neon-tan
           path: ${{ runner.temp }}/math-tan/
           if-no-files-found: ignore
-      - name: Compare f32 FastTan with stock on the same NEON runner
-        if: ${{ !cancelled() && steps.tan-neon.outcome == 'success' }}
+      - name: Compare NEON i32 Unique with stock on the same runner
+        if: ${{ !cancelled() && steps.neon.outcome == 'success' && steps.unique-validation.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/compare-neon.sh fasttan-f32 "$BEFORE"
-      - name: Upload NEON f32 FastTan comparison
+        run: bash .github/criterion/compare-neon.sh unique-words "$BEFORE"
+      - name: Upload NEON i32 Unique comparison
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: criterion-neon-fasttan-f32-comparison
-          path: ${{ runner.temp }}/neon-fasttan-f32-ab/
+          name: criterion-neon-i32-unique-comparison
+          path: ${{ runner.temp }}/neon-i32-unique-ab/
           if-no-files-found: ignore
