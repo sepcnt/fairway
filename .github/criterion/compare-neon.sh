@@ -9,7 +9,11 @@ case $scope in
         source=crates/fairway/src/algo/unique.rs
         data_dir=criterion
         case $scope in
-            unique-words) lane=i32; report_dir=neon-i32-unique-ab ;;
+            unique-words)
+                lane=i32
+                report_dir=neon-i32-unique-ab
+                remaining_filter='^algo/(copy-if/10000/NEON/|unique/10000/NEON/(u8|i16|i64)/)'
+                ;;
             unique-bytes) lane=u8; report_dir=neon-u8-unique-ab ;;
             unique-qwords) lane=i64; report_dir=neon-i64-unique-ab ;;
             *) lane=i16; report_dir=neon-unique-ab ;;
@@ -36,6 +40,18 @@ case $scope in
             filter="^${prefix}(known-vectors|lengths-0-to-257)/encode/"
             pairs=2
         fi
+        ;;
+    lemac-x2)
+        bench=lemac
+        fixture=lemac
+        source=crates/fairway/src/hash/lemac.rs
+        data_dir=lemac
+        report_dir=neon-lemac-x2-ab
+        title='LeMac and Fingerprint x2'
+        prefix='lemac/native-vs-NEON/'
+        filter="^${prefix}(LeMac-x2|Fingerprint-x2)/"
+        remaining_filter="^${prefix}(LeMac-x1|Fingerprint-x1)/"
+        pairs=8
         ;;
     byte-compress)
         bench=algo
@@ -133,7 +149,7 @@ fi
 [[ $(uname -s)-$(uname -m) == Darwin-arm64 ]]
 
 interleave=false
-if [[ $scope == unique-words && ${FAIRWAY_NEON_INTERLEAVE-} == 1 ]]; then
+if [[ -n ${remaining_filter-} && ${FAIRWAY_NEON_INTERLEAVE-} == 1 ]]; then
     interleave=true
 fi
 report="$RUNNER_TEMP/$report_dir"
@@ -149,6 +165,8 @@ else
 fi
 if [[ $bench == math ]]; then
     export FAIRWAY_MATH_VARIANT="${fixture#math_}-native"
+elif [[ $bench == lemac ]]; then
+    export FAIRWAY_LEMAC_MODE=native
 fi
 export CRITERION_HOME="$report/baseline/NEON"
 if "$interleave"; then
@@ -166,7 +184,7 @@ if "$interleave"; then
         "$report/candidate-build.jsonl")
 else
     candidate_bin=$(sed -nE "s/^ +Running benches\\/${bench}\\.rs \\((.*)\\)$/\\1/p" "$candidate_data/run.log")
-    if [[ $bench == sort || $bench == math ]]; then
+    if [[ $bench == sort || $bench == math || $bench == lemac ]]; then
         candidate_bin=$(jq -er --arg bench "$bench" 'select(.executable and .target.name == $bench) | .executable' \
             "$RUNNER_TEMP/${data_dir%%/*}/build.jsonl")
     fi
@@ -202,7 +220,7 @@ else
         done
     }
     if "$interleave"; then
-        tmp_bin=$(mktemp -d "$RUNNER_TEMP/fairway-i32.XXXXXX")
+        tmp_bin=$(mktemp -d "$RUNNER_TEMP/fairway-neon.XXXXXX")
         restore_interleave() {
             install_sources "$candidate"
             if [[ -f $tmp_bin/candidate ]]; then
@@ -245,7 +263,7 @@ if "$interleave"; then
     : > "$candidate_data/run.log"
     measure_case() {
         local side=$1 destination=$2 workload=$3
-        printf '::group::NEON i32 Unique %s %s\n' "$side" "$workload"
+        printf '::group::NEON %s %s %s\n' "$title" "$side" "$workload"
         CRITERION_HOME="$destination" "$tmp_bin/$side" --bench \
             "^${workload}/(Fairway|Highway)$" --noplot 2>&1 | tee -a "$destination/run.log"
         printf '::endgroup::\n'
@@ -264,7 +282,7 @@ if "$interleave"; then
     test "$case_index" = "$pairs"
     printf '::group::Remaining original NEON Criterion cases\n'
     CRITERION_HOME="$candidate_data" "$tmp_bin/candidate" --bench \
-        '^algo/(copy-if/10000/NEON/|unique/10000/NEON/(u8|i16|i64)/)' --noplot 2>&1 |
+        "$remaining_filter" --noplot 2>&1 |
         tee -a "$candidate_data/run.log"
     printf '::endgroup::\n'
 else
@@ -277,13 +295,13 @@ import sys
 from pathlib import Path
 from statistics import median
 
-from summarize import BASE64_CASE, CASE, MATH_EXP_CASE, MATH_LOG_CASE, SORT_CASE, measurements
+from summarize import BASE64_CASE, CASE, LEMAC_CASE, MATH_EXP_CASE, MATH_LOG_CASE, SORT_CASE, measurements
 
 report, candidate = map(Path, sys.argv[1:3])
 bench, title, prefix, pairs, scope, interleave = sys.argv[3:]
 math_pattern = MATH_LOG_CASE if scope in ("log-fast", "log1p-f32") else MATH_EXP_CASE
-pattern = {"algo": CASE, "base64": BASE64_CASE, "math": math_pattern, "sort": SORT_CASE}[bench]
-unit, scale = ("ns", 1) if bench == "math" else ("ms", 1e6)
+pattern = {"algo": CASE, "base64": BASE64_CASE, "lemac": LEMAC_CASE, "math": math_pattern, "sort": SORT_CASE}[bench]
+unit, scale = ("ns", 1) if bench in ("math", "lemac") else ("ms", 1e6)
 base = measurements(report / "baseline" / "NEON", pattern)
 roots = [candidate]
 if scope == "sort-leaf32":
