@@ -44,7 +44,13 @@ fn encode_bulk(input: &[u8], output: &mut [u8]) {
         s,
         avx512 => encode_avx512(s, input, output),
         avx2 => encode_avx2(s, input, output),
-        portable => {
+        neon => {
+            #[cfg(target_endian = "little")]
+            { encode_packets::neon(s, input, output) }
+            #[cfg(target_endian = "big")]
+            { let _ = s; 0 }
+        },
+        wasm => {
             #[cfg(target_endian = "little")]
             { encode_packets::portable(s, input, output) }
             #[cfg(target_endian = "big")]
@@ -105,6 +111,66 @@ mod encode_packets {
         a | b | c | d
     }
 
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    pub(super) fn neon(s: fearless_simd::Neon, input: &[u8], output: &mut [u8]) -> usize {
+        use fearless_simd::{u8x16, u8x64};
+
+        // Deinterleave sixteen triples into three 16-byte groups. Fill the
+        // spare group with valid selectors; its output is not used.
+        const LANES: [u8; 64] = {
+            let mut selectors = [0; 64];
+            let mut i = 0;
+            while i < 48 {
+                selectors[i] = (3 * (i % 16) + i / 16) as u8;
+                i += 1;
+            }
+            selectors
+        };
+        let (blocks, tail) = input.as_chunks::<48>();
+        let consumed = blocks.len() * 48;
+        if !blocks.is_empty() {
+            s.vectorize(
+                #[inline(always)]
+                || {
+                    let layout = u8x64::load_array(s, LANES);
+                    let alphabet = u8x64::load_array_ref(s, super::ALPHABET);
+                    let (destinations, _) = output.as_chunks_mut::<64>();
+                    for (src, dst) in blocks.iter().zip(destinations) {
+                        let ([first, second, third], _) = src.as_chunks::<16>() else {
+                            unreachable!("a 48-byte tile has three 16-byte registers");
+                        };
+                        let a = u8x16::load_array_ref(s, first);
+                        let b = u8x16::load_array_ref(s, second);
+                        let c = u8x16::load_array_ref(s, third);
+                        let (ab, cd) = a
+                            .combine(b)
+                            .combine(c.combine(c))
+                            .swizzle_dyn(layout)
+                            .split();
+                        let (a, b) = ab.split();
+                        let (c, _) = cd.split();
+                        let x = a >> 2;
+                        let y = ((a << 4) | (b >> 4)) & 63u8;
+                        let z = ((b << 2) | (c >> 6)) & 63u8;
+                        let w = c & 63u8;
+                        let (xy, zw) = alphabet
+                            .swizzle_dyn(x.combine(y).combine(z.combine(w)))
+                            .split();
+                        let (x, y) = xy.split();
+                        let (z, w) = zw.split();
+                        s.store_four_interleaved_u8x16([x, y, z, w], dst);
+                    }
+                },
+            );
+        }
+        consumed
+            + if tail.len() >= 16 {
+                portable(s, tail, &mut output[consumed / 3 * 4..])
+            } else {
+                0
+            }
+    }
+
     #[cfg(any(
         all(target_arch = "aarch64", target_endian = "little"),
         all(target_arch = "wasm32", target_feature = "simd128")
@@ -112,45 +178,28 @@ mod encode_packets {
     pub(super) fn portable<S: Simd>(s: S, input: &[u8], output: &mut [u8]) -> usize {
         use fearless_simd::{u8x16, u32x4};
 
-        // Each fourth byte is ignored by sextets. Keep the final selector
-        // in bounds even after rebasing the four triples by four bytes.
-        const LAYOUT: [u8; 16] = {
-            let mut indices = EXPAND;
-            indices[15] = 11;
-            indices
-        };
-        let blocks = input.len() / 12;
-        let ordinary = (input.len() - 16) / 12 + 1;
         s.vectorize(
             #[inline(always)]
             || {
-                let expand = u8x16::load_array(s, LAYOUT);
+                let expand = u8x16::load_array(s, EXPAND);
                 let offsets = u8x16::load_array(s, OFFSETS.map(|delta| delta as u8));
                 let letters = u8x16::splat(s, 13);
-                let encode = |src: &[u8], layout| {
+                let (destinations, _) = output.as_chunks_mut::<16>();
+                // Consume four triples per tile. The scalar suffix handles
+                // a last tile without a full-width load and any padding.
+                for (src, dst) in input.windows(16).step_by(12).zip(destinations) {
                     let packed = u8x16::from_slice(s, src)
-                        .swizzle_dyn(layout)
+                        .swizzle_dyn(expand)
                         .bitcast::<u32x4<_>>();
                     let packed = sextets(packed).bitcast::<u8x16<_>>();
                     let class = packed
                         .simd_lt(26u8)
                         .select(letters, packed.saturating_sub(51u8));
-                    packed + offsets.swizzle_dyn(class)
-                };
-                let (destinations, _) = output.as_chunks_mut::<16>();
-                for (src, dst) in input.windows(16).step_by(12).zip(destinations.iter_mut()) {
-                    encode(src, expand).store_slice(dst);
-                }
-                if ordinary != blocks {
-                    // Rebase the last four triples onto the last in-bounds
-                    // load. No padding, overread, or masked store is needed.
-                    let offset = 4 - (input.len() - blocks * 12) as u8;
-                    encode(&input[input.len() - 16..], expand + offset)
-                        .store_slice(&mut destinations[ordinary]);
+                    (packed + offsets.swizzle_dyn(class)).store_slice(dst);
                 }
             },
         );
-        blocks * 12
+        ((input.len() - 16) / 12 + 1) * 12
     }
 }
 
