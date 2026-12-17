@@ -572,23 +572,20 @@ fn unique_neon_qwords(s: fearless_simd::Neon, input: &mut [u64]) -> usize {
 
     let other = u64x8::splat(s, second);
     let mut last_first = 1u32;
-    const WIDE: usize = 2 * BLOCK;
-    let live_lanes = (1u32 << WIDE) - 1;
-    while let Some(block) = input[read..].first_chunk::<WIDE>() {
-        let (head, tail) = block.split_at(BLOCK);
-        let lo = u64x8::from_slice(s, head);
-        let hi = u64x8::from_slice(s, tail);
-        let lo_first = lo.simd_eq(anchor);
-        let hi_first = hi.simd_eq(anchor);
-        if !((lo_first | lo.simd_eq(other)) & (hi_first | hi.simd_eq(other))).all_true() {
+    let live_lanes = (1u32 << BLOCK) - 1;
+    while let Some(block) = input[read..].first_chunk::<BLOCK>() {
+        let row = u64x8::from_slice(s, block);
+        let is_first = row.simd_eq(anchor);
+        if !(is_first | row.simd_eq(other)).all_true() {
             break;
         }
-        // Join two membership packets before counting their run boundaries.
-        let bits = (lo_first.to_bitmask() | (hi_first.to_bitmask() << BLOCK)) as u32;
+        // A membership transition is a run head in a two-key block.
+        // Keep the boundary bit for the next block or the unrestricted tail.
+        let bits = is_first.to_bitmask() as u32;
         let heads = (bits ^ ((bits << 1) | last_first)) & live_lanes;
         written += heads.count_ones() as usize;
-        last_first = bits >> (WIDE - 1);
-        read += WIDE;
+        last_first = bits >> (BLOCK - 1);
+        read += BLOCK;
     }
     if written != read && written != 1 {
         let (rows, tail) = input[..written].as_chunks_mut::<BLOCK>();
