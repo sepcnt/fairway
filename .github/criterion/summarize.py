@@ -35,10 +35,14 @@ MATH_TAN_CASE = re.compile(
 MATH_ATAN_CASE = re.compile(
     r"(?P<key>(?P<kind>math-atan-simd)/(?P<isa>[^/]+)/.+)/(?P<engine>Fairway|Highway)$"
 )
+LEMAC_CASE = re.compile(
+    r"(?P<key>(?P<kind>lemac)/native-vs-(?P<isa>[^/]+)/.+)/(?P<engine>Fairway|Highway)$"
+)
 SUITES = {
     "Algo": (CASE, EXPECTED_PAIRS),
     "Base64": (BASE64_CASE, {"test-derived": 5}),
     "BitPack": (BIT_PACK_CASE, {"bit-pack": 4}),
+    "LeMac": (LEMAC_CASE, {"lemac": 16}),
     "Sort": (SORT_CASE, {"direct": 3}),
     "LargeSort": (SORT_CASE, {"parallel": 1}),
     "SortMicro": (SORT_CASE, {"base": 1, "partition": 2}),
@@ -80,7 +84,7 @@ def measurements(root, pattern=CASE):
 
 def summarize(root, platform, suite="Algo"):
     pattern, expected_pairs = SUITES[suite]
-    unit, scale = ("ns", 1) if suite in ("MathExp", "MathLog", "MathHyper", "MathTan", "MathAtan") else ("ms", 1e6)
+    unit, scale = ("ns", 1) if suite in ("MathExp", "MathLog", "MathHyper", "MathTan", "MathAtan", "LeMac") else ("ms", 1e6)
     print(f"## Original {suite} Criterion · {platform}")
     print("Fairway and Highway are paired on the same runner and in the same run. "
           "Negative deltas mean Fairway is faster; these are not cross-runner thresholds.")

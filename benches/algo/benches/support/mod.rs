@@ -17,7 +17,7 @@ pub fn fixture_path(name: &str) -> Result<PathBuf, &'static str> {
     })
 }
 
-// LeMac only uses the stock AVX2 fixture; Math selects its own fixture family.
+// Retain AVX2 as the default for existing direct benchmark invocations.
 #[allow(dead_code)]
 pub fn isa() -> String {
     env::var("FAIRWAY_BENCH_ISA").unwrap_or_else(|_| "AVX2".into())

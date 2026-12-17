@@ -391,3 +391,15 @@ jobs:
           name: criterion-neon-atan
           path: ${{ runner.temp }}/math-atan/
           if-no-files-found: ignore
+      - name: Original LeMac acceptance and Criterion on NEON AES
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-lemac-neon.sh "$BEFORE"
+      - name: Upload NEON LeMac original results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-lemac
+          path: ${{ runner.temp }}/lemac/
+          if-no-files-found: ignore
