@@ -247,20 +247,41 @@ if "$interleave"; then
     : > "$baseline_data/run.log"
     : > "$candidate_data/run.log"
     measure_case() {
-        local side=$1 destination=$2 workload=$3
-        printf '::group::NEON %s %s %s\n' "$title" "$side" "$workload"
+        local side=$1 destination=$2 workload=$3 engine=$4 label=${5-$1}
+        mkdir -p "$destination"
+        printf '::group::NEON %s %s %s\n' "$title" "$label" "$workload"
         CRITERION_HOME="$destination" "$tmp_bin/$side" --bench \
-            "^${workload}/(Fairway|Highway)$" --noplot 2>&1 | tee -a "$destination/run.log"
+            "^${workload}/${engine}$" --noplot 2>&1 | tee -a "$destination/run.log"
         printf '::endgroup::\n'
     }
     case_index=0
     while IFS= read -r workload; do
-        if (( case_index % 2 == 0 )); then
-            measure_case candidate "$candidate_data" "$workload"
-            measure_case stock "$baseline_data" "$workload"
+        if [[ $scope == unique-qwords ]]; then
+            # Always measure the reference from stock, without running a
+            # Fairway workload first in either Highway process.
+            measure_case stock "$report/highway-before/NEON" "$workload" Highway highway-before
+            if (( case_index % 2 == 0 )); then
+                measure_case candidate "$candidate_data" "$workload" Fairway
+                measure_case stock "$baseline_data" "$workload" Fairway
+            else
+                measure_case stock "$baseline_data" "$workload" Fairway
+                measure_case candidate "$candidate_data" "$workload" Fairway
+            fi
+            if [[ $workload == */random-runs/50 ]]; then
+                # Keep fresh data for each reversed pair rather than
+                # overwriting the original criterion registration.
+                measure_case candidate "$report/repeat-1/candidate/NEON" "$workload" Fairway repeat-1-candidate
+                measure_case stock "$report/repeat-1/stock/NEON" "$workload" Fairway repeat-1-stock
+                measure_case stock "$report/repeat-2/stock/NEON" "$workload" Fairway repeat-2-stock
+                measure_case candidate "$report/repeat-2/candidate/NEON" "$workload" Fairway repeat-2-candidate
+            fi
+            measure_case stock "$report/highway-after/NEON" "$workload" Highway highway-after
+        elif (( case_index % 2 == 0 )); then
+            measure_case candidate "$candidate_data" "$workload" '(Fairway|Highway)'
+            measure_case stock "$baseline_data" "$workload" '(Fairway|Highway)'
         else
-            measure_case stock "$baseline_data" "$workload"
-            measure_case candidate "$candidate_data" "$workload"
+            measure_case stock "$baseline_data" "$workload" '(Fairway|Highway)'
+            measure_case candidate "$candidate_data" "$workload" '(Fairway|Highway)'
         fi
         case_index=$((case_index + 1))
     done < <(sed -nE 's@/(Fairway|Highway): benchmark$@@p' "$baseline_data/list" | awk '!seen[$0]++')
@@ -306,6 +327,54 @@ for root in roots:
             new[key] = values
 if base.keys() != new.keys() or len(base) != int(pairs):
     raise SystemExit(f"The same {pairs} original {title} workloads must be present on both sides.")
+
+if scope == "unique-qwords":
+    h0 = measurements(report / "highway-before" / "NEON", pattern)
+    h1 = measurements(report / "highway-after" / "NEON", pattern)
+    if not (base.keys() == h0.keys() == h1.keys() == new.keys()):
+        raise SystemExit("Missing an original i64 Unique observation.")
+    print("## macOS ARM64 · Original i64 Unique A/B")
+    print("Fairway A/B is interleaved. Both Highway measurements come from one unchanged executable.")
+    print("\n| Workload | Fairway stock → candidate | Raw change | Highway before → after |")
+    print("| --- | ---: | ---: | ---: |")
+    raw_changes = []
+    focus_raw = None
+    with (report / "paired.csv").open("w", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(("workload",)
+                        + tuple(f"{run}_{point}_ns"
+                                for run in ("stock", "candidate", "highway_before", "highway_after")
+                                for point in ("mean", "lower95", "upper95"))
+                        + ("raw_ratio", "candidate_over_highway", "highway_drift"))
+        for op, key in sorted(base):
+            stock = base[op, key]["Fairway"]
+            candidate_values = new[op, key]["Fairway"]
+            before = h0[op, key]["Highway"]
+            after = h1[op, key]["Highway"]
+            raw = candidate_values[0] / stock[0]
+            raw_changes.append(raw)
+            if key.endswith("/random-runs/50"):
+                focus_raw = raw
+            relative = candidate_values[0] / ((before[0] * after[0]) ** 0.5)
+            writer.writerow((key, *stock, *candidate_values, *before, *after, raw, relative,
+                             after[0] / before[0]))
+            print(f"| {key.removeprefix(prefix)} | {stock[0]/scale:.3f} → {candidate_values[0]/scale:.3f} ms | "
+                  f"{raw-1:+.1%} | {before[0]/scale:.3f} → {after[0]/scale:.3f} ms |")
+    print(f"\nMedian raw Fairway change {median(raw_changes)-1:+.1%}.")
+    repeats = []
+    for attempt in ("repeat-1", "repeat-2"):
+        stock = measurements(report / attempt / "stock" / "NEON", pattern)
+        candidate_repeat = measurements(report / attempt / "candidate" / "NEON", pattern)
+        case_key = next(iter(stock))
+        baseline = stock[case_key]["Fairway"]
+        candidate_values = candidate_repeat[case_key]["Fairway"]
+        raw = candidate_values[0] / baseline[0]
+        repeats.append(raw)
+        print(f"\n{attempt}: random-runs/50 {baseline[0]/scale:.3f} → "
+              f"{candidate_values[0]/scale:.3f} ms ({raw-1:+.1%}).")
+    print(f"\nMedian random-runs/50 across three paired observations "
+          f"{median([*repeats, focus_raw])-1:+.1%}.")
+    raise SystemExit(0)
 
 print(f"## macOS ARM64 · Original {title} A/B")
 if interleave == "true":
