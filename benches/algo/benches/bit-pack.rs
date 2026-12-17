@@ -128,6 +128,31 @@ unsafe extern "C" fn fairway_phase(
     }
 }
 
+// The same phase ABI and Fairway kernels as fairway_phase. Only the
+// width/bit dispatch is moved out of the original u8/7 round trip.
+unsafe extern "C" fn fairway_byte7_phase(
+    input: *const c_void,
+    output: Raw,
+    lanes: usize,
+    _size: usize,
+    _bits: usize,
+    blocks: usize,
+    pack: bool,
+) {
+    let words = lanes * blocks;
+    let (read, write) = if pack { (8, 7) } else { (7, 8) };
+    // SAFETY: this callback is bound only to the pinned u8/7 fixture.
+    // Its disjoint buffers have the full phase extents for all blocks.
+    let input = unsafe { slice::from_raw_parts(input.cast::<u8>(), read * words) };
+    let output =
+        unsafe { slice::from_raw_parts_mut(output.cast::<MaybeUninit<u8>>(), write * words) };
+    if pack {
+        pack8_blocks_fitting::<7>(input, output, lanes, blocks).expect("original block shape");
+    } else {
+        unpack8_blocks::<7>(input, output, lanes, blocks).expect("original block shape");
+    }
+}
+
 mod support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -162,6 +187,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *library.get::<Delete>(b"fairway_bit_pack_delete")?,
         )
     };
+    let bind_byte7 =
+        isa == "NEON" && std::env::var_os("FAIRWAY_BIT_PACK_TYPED_7").is_some_and(|v| v == "1");
     for (size, widths) in [
         (1, &[1, 2, 3, 4, 5, 6, 7, 8][..]),
         (
@@ -174,7 +201,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for &bits in widths {
             let row = format!("u{}/{bits}", 8 * size);
             let mut group = c.benchmark_group(format!("bit-pack/{isa}/{row}"));
-            for (series, phase) in [("Fairway", Some(fairway_phase as Phase)), ("Highway", None)] {
+            let fairway = if bind_byte7 && size == 1 && bits == 7 {
+                fairway_byte7_phase as Phase
+            } else {
+                fairway_phase as Phase
+            };
+            for (series, phase) in [("Fairway", Some(fairway)), ("Highway", None)] {
                 let raw = NonNull::new(unsafe { new(size, bits) })
                     .ok_or("fixture could not create original width")?;
                 let batch = Batch(raw, delete);
