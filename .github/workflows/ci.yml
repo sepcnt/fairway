@@ -44,6 +44,15 @@ jobs:
         run: |
           enabled=$(bash .github/criterion/run-base64-retest-neon.sh --detect)
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+      - name: Classify a focused NEON i64 Unique comparison
+        id: unique-qwords
+        run: |
+          baseline=$(git show -s --format='%(trailers:key=Unique-Qwords-Compare,valueonly)' HEAD)
+          if [[ -n $baseline ]]; then
+            [[ $baseline =~ ^[0-9a-f]{40}$ ]]
+            git merge-base --is-ancestor "$baseline" HEAD
+            echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
+          fi
       - name: Stable Rust and submodule patches
         id: bootstrap
         run: |
@@ -161,7 +170,7 @@ jobs:
             ccache --show-stats
           fi
       - name: Original integer hash acceptance and Criterion on NEON
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-integer-hash-neon.sh "$BEFORE"
@@ -173,7 +182,7 @@ jobs:
           path: ${{ runner.temp }}/integer-hash/
           if-no-files-found: ignore
       - name: Original Iguana round trip and Criterion on NEON
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-iguana-neon.sh "$BEFORE"
@@ -185,7 +194,7 @@ jobs:
           path: ${{ runner.temp }}/iguana/
           if-no-files-found: ignore
       - name: Original native NEON dot and sum tutorials
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' && steps.iguana-scope.outputs.compile_only != 'true' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' && steps.iguana-scope.outputs.compile_only != 'true' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-tutorials-neon.sh "$BEFORE"
@@ -198,7 +207,7 @@ jobs:
           if-no-files-found: ignore
       - name: Original Exp accuracy and Criterion on NEON
         id: exp-neon
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-math-neon.sh exp "$BEFORE"
@@ -211,7 +220,7 @@ jobs:
           if-no-files-found: ignore
       - name: Original Log accuracy and Criterion on NEON
         id: log-neon
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-math-neon.sh log "$BEFORE"
@@ -223,7 +232,7 @@ jobs:
           path: ${{ runner.temp }}/math-log/
           if-no-files-found: ignore
       - name: Original hyperbolic accuracy and Criterion on NEON
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-math-neon.sh hyper "$BEFORE"
@@ -236,16 +245,16 @@ jobs:
           if-no-files-found: ignore
       - name: Original Criterion on NEON
         id: neon
-        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         run: bash .github/criterion/run-algo.sh NEON
       - name: Original Criterion on AVX2
-        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
         run: bash .github/criterion/run-algo.sh AVX2
       - name: Original Criterion on native AVX3
-        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
         run: bash .github/criterion/run-algo.sh native-avx3
       - name: Write the paired Criterion report
-        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() }}
         env:
           PLATFORM: ${{ matrix.platform }}
         run: python3 .github/criterion/summarize.py "$RUNNER_TEMP/criterion" "$PLATFORM" >> "$GITHUB_STEP_SUMMARY"
@@ -288,6 +297,18 @@ jobs:
             -DFAIRWAY_ORIGINAL_ALGO_LIB="$CARGO_TARGET_DIR/release/libfairway_highway_algo_shim.a"
           cmake --build "$RUNNER_TEMP/highway" --target upstream_algo_unique_on_fairway --parallel
           "$RUNNER_TEMP/highway/upstream_algo_unique_on_fairway" "$target"
+      - name: Compare original NEON i64 Unique on the same runner
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.unique-qwords.outputs.baseline != '' && steps.unique-validation.outcome == 'success' }}
+        env:
+          UNIQUE_BASELINE: ${{ steps.unique-qwords.outputs.baseline }}
+        run: FAIRWAY_NEON_INTERLEAVE=1 bash .github/criterion/compare-neon.sh unique-qwords "$UNIQUE_BASELINE"
+      - name: Upload original NEON i64 Unique comparison
+        if: ${{ always() && runner.os == 'macOS' && steps.unique-qwords.outputs.baseline != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-i64-unique-comparison
+          path: ${{ runner.temp }}/neon-i64-unique-ab/
+          if-no-files-found: ignore
       - name: Validate original Base64 on NEON
         id: base64-validation
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
@@ -307,7 +328,7 @@ jobs:
           "$RUNNER_TEMP/highway/upstream_base64_on_fairway" NEON
       - name: Original Base64 Criterion on NEON
         id: base64-neon
-        if: ${{ steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && steps.base64-validation.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && steps.base64-validation.outcome == 'success' }}
         env:
           FAIRWAY_BENCH_ISA: NEON
           FAIRWAY_BENCH_FIXTURE: ${{ runner.temp }}/highway/libfairway_base64_fixture.dylib
@@ -354,7 +375,7 @@ jobs:
           path: ${{ runner.temp }}/neon-base64-retest/
           if-no-files-found: ignore
       - name: Original BitPack Criterion on NEON
-        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           FAIRWAY_BENCH_ISA: NEON
           FAIRWAY_BENCH_FIXTURE: ${{ runner.temp }}/highway/libfairway_bit_pack_fixture.dylib
@@ -377,7 +398,7 @@ jobs:
           if-no-files-found: ignore
       - name: Original single-thread Sort Criterion on NEON
         id: sort-neon
-        if: ${{ steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && steps.base64-retest.outputs.enabled != 'true' && steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-sort-neon.sh "$BEFORE"
@@ -440,7 +461,7 @@ jobs:
           path: ${{ runner.temp }}/neon-sort-f32-partition-ab/
           if-no-files-found: ignore
       - name: Original tangent accuracy and Criterion on NEON
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-math-neon.sh tan "$BEFORE"
@@ -452,7 +473,7 @@ jobs:
           path: ${{ runner.temp }}/math-tan/
           if-no-files-found: ignore
       - name: Original arctangent accuracy and Criterion on NEON
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: bash .github/criterion/run-math-neon.sh atan "$BEFORE"
@@ -464,7 +485,7 @@ jobs:
           path: ${{ runner.temp }}/math-atan/
           if-no-files-found: ignore
       - name: Original LeMac acceptance and Criterion on NEON AES
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        if: ${{ steps.unique-qwords.outputs.baseline == '' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: |

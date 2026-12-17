@@ -563,27 +563,28 @@ fn unique_neon_qwords(s: fearless_simd::Neon, input: &mut [u64]) -> usize {
             return finish_tail(input, read, written, first);
         };
         let row = u64x8::from_slice(s, block);
-        let different = row.simd_ne(anchor);
-        if different.any_true() {
-            break row[different.to_bitmask().trailing_zeros() as usize];
+        let different = row.simd_ne(anchor).to_bitmask();
+        if different != 0 {
+            break row[different.trailing_zeros() as usize];
         }
         read += BLOCK;
     };
 
     let other = u64x8::splat(s, second);
-    let mut previous = anchor;
-    let one = u64x8::splat(s, 1);
-    let zero = u64x8::splat(s, 0);
+    let mut last_first = 1u32;
+    let live_lanes = (1u32 << BLOCK) - 1;
     while let Some(block) = input[read..].first_chunk::<BLOCK>() {
         let row = u64x8::from_slice(s, block);
-        if !(row.simd_eq(anchor) | row.simd_eq(other)).all_true() {
+        let is_first = row.simd_eq(anchor);
+        if !(is_first | row.simd_eq(other)).all_true() {
             break;
         }
-        // Four physical NEON packets contribute to one reduction. The
-        // two-value prefix's surviving keys alternate, so store it once.
-        let heads = row.simd_ne(previous.slide::<{ BLOCK - 1 }>(row));
-        written += heads.select(one, zero).reduce_sum() as usize;
-        previous = row;
+        // A membership transition is a run head in a two-key block.
+        // Keep the boundary bit for the next block or the unrestricted tail.
+        let bits = is_first.to_bitmask() as u32;
+        let heads = (bits ^ ((bits << 1) | last_first)) & live_lanes;
+        written += heads.count_ones() as usize;
+        last_first = bits >> (BLOCK - 1);
         read += BLOCK;
     }
     if written != read && written != 1 {
@@ -595,7 +596,7 @@ fn unique_neon_qwords(s: fearless_simd::Neon, input: &mut [u64]) -> usize {
         tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
     }
 
-    let mut previous = u64x2::splat(s, previous[BLOCK - 1]);
+    let mut previous = u64x2::splat(s, if last_first != 0 { first } else { second });
     while let Some(packet) = input[read..].first_chunk::<PACKET>() {
         let row = u64x2::from_slice(s, packet);
         let heads = row.simd_ne(previous.slide::<{ PACKET - 1 }>(row));

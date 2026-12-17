@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-scope=${1:?expected unique, unique-words, unique-bytes, base64, base64-decode, byte-compress partition4, sort-leaf32 or exp-f64}
+scope=${1:?expected unique, unique-words, unique-bytes, unique-qwords, base64, base64-decode, byte-compress partition4, sort-leaf32 or exp-f64}
 case $scope in
     unique|unique-words|unique-bytes|unique-qwords)
         bench=algo
@@ -133,11 +133,14 @@ fi
 [[ $(uname -s)-$(uname -m) == Darwin-arm64 ]]
 
 interleave=false
-if [[ ${FAIRWAY_NEON_INTERLEAVE-} == 1 && ( $scope == unique-words || $scope == base64 ) ]]; then
+if [[ ${FAIRWAY_NEON_INTERLEAVE-} == 1 && ( $scope == unique-words || $scope == unique-qwords || $scope == base64 ) ]]; then
     interleave=true
 fi
 report="$RUNNER_TEMP/$report_dir"
 candidate_data="$RUNNER_TEMP/$data_dir/NEON"
+if [[ $scope == unique-qwords && $interleave == true ]]; then
+    candidate_data="$report/candidate/NEON"
+fi
 export FAIRWAY_BENCH_ISA=NEON
 if [[ $bench == sort ]]; then
     package=fairway-bench-sort
@@ -262,15 +265,17 @@ if "$interleave"; then
         case_index=$((case_index + 1))
     done < <(sed -nE 's@/(Fairway|Highway): benchmark$@@p' "$baseline_data/list" | awk '!seen[$0]++')
     test "$case_index" = "$pairs"
-    printf '::group::Remaining original NEON Criterion cases\n'
-    if [[ $scope == base64 ]]; then
-        remaining='^base64/test-derived/NEON/(known-vectors|lengths-0-to-257|malformed)/decode/'
-    else
-        remaining='^algo/(copy-if/10000/NEON/|unique/10000/NEON/(u8|i16|i64)/)'
+    if [[ $scope != unique-qwords ]]; then
+        printf '::group::Remaining original NEON Criterion cases\n'
+        if [[ $scope == base64 ]]; then
+            remaining='^base64/test-derived/NEON/(known-vectors|lengths-0-to-257|malformed)/decode/'
+        else
+            remaining='^algo/(copy-if/10000/NEON/|unique/10000/NEON/(u8|i16|i64)/)'
+        fi
+        CRITERION_HOME="$candidate_data" "$tmp_bin/candidate" --bench "$remaining" --noplot 2>&1 |
+            tee -a "$candidate_data/run.log"
+        printf '::endgroup::\n'
     fi
-    CRITERION_HOME="$candidate_data" "$tmp_bin/candidate" --bench "$remaining" --noplot 2>&1 |
-        tee -a "$candidate_data/run.log"
-    printf '::endgroup::\n'
 else
     "$bin" --bench "$filter" --noplot 2>&1 | tee "$CRITERION_HOME/run.log"
 fi
