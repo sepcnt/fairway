@@ -53,9 +53,14 @@ unsafe extern "C" fn fairway_phase(rows: *const Row, count: usize, decode: bool)
         .sum()
 }
 
+#[path = "support/real_base64.rs"]
+mod real_base64;
 mod support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(path) = std::env::var_os("FAIRWAY_BENCH_BASE64_INPUT") {
+        return real_base64::run(std::path::Path::new(&path));
+    }
     let mut c = Criterion::default().configure_from_args();
     let (path, isa) = support::fixture("base64")?;
     let target = match (isa.as_str(), Tier::best()) {

@@ -1,0 +1,40 @@
+name: Real Base64 Criterion on NEON
+
+on:
+  push:
+    branches: [dot/neon-base64-real]
+permissions:
+  contents: read
+
+jobs:
+  base64-real:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: '0'
+      FAIRWAY_BENCH_ISA: NEON
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Record platform and prepare the pinned SIMD dependency
+        run: |
+          test "$(uname -m)" = arm64
+          sysctl -n machdep.cpu.brand_string
+          rustup toolchain install stable --profile minimal
+          rustc +stable -vV
+          bash patches/apply-fearless-simd.sh
+      - name: Measure the checked-in SVG
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fairway-base64-target
+          CRITERION_HOME: ${{ runner.temp }}/criterion
+          FAIRWAY_BENCH_BASE64_INPUT: ${{ github.workspace }}/assets/fairway-logo.svg
+        run: |
+          cargo +stable bench --locked -p fairway-bench-algo --bench base64 -- \
+            '^base64/real/NEON/' --noplot
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-base64-real
+          path: ${{ runner.temp }}/criterion
+          if-no-files-found: error
