@@ -135,7 +135,7 @@ fi
 interleave=false
 focus=
 case $scope in
-    unique-halfwords) focus=20 ;;
+    unique-halfwords) focus=10 ;;
     unique-qwords) focus=50 ;;
 esac
 if [[ ${FAIRWAY_NEON_INTERLEAVE-} == 1 && ( -n $focus || $scope == unique-words || $scope == base64 ) ]]; then

@@ -451,12 +451,11 @@ fn unique_neon_halfwords(s: fearless_simd::Neon, input: &mut [u16]) -> usize {
         read += BLOCK;
     }
     if written != read && written != 1 {
-        let (rows, tail) = input[..written].as_chunks_mut::<BLOCK>();
-        let pattern = u16x32::from_fn(s, |i| if i % 2 == 0 { first } else { second });
-        for row in rows {
-            pattern.store_slice(row);
+        let (pairs, tail) = input[..written].as_chunks_mut::<2>();
+        pairs.fill([first, second]);
+        if let [last] = tail {
+            *last = first;
         }
-        tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
     }
 
     let mut previous = u16x8::splat(s, if last_first != 0 { first } else { second });
