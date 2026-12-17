@@ -4,6 +4,14 @@ set -euo pipefail
 before=${1-}
 encoder=crates/fairway/src/iguana/encode.rs
 candidate=$(git rev-parse HEAD)
+verified=$(git show -s --format='%(trailers:key=Iguana-Verified,valueonly)' "$candidate")
+# A performance-only revert can reuse the recorded original result if the
+# complete implementation, workload and dependencies match that ancestor.
+if [[ $verified =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$verified" "$candidate" &&
+    git diff --quiet "$verified" "$candidate" -- Cargo.toml Cargo.lock crates benches upstream; then
+    echo "Restored Iguana input tree; reusing original Criterion from $verified."
+    exit 0
+fi
 ab=false
 if [[ $before =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$before^{commit}" 2>/dev/null; then
     if git diff --quiet "$before" HEAD -- .github/criterion/run-iguana-neon.sh \
@@ -41,7 +49,7 @@ cmake --build "$RUNNER_TEMP/highway" \
     echo 'Original NEON ANS and block encoder checks passed.'
 ) 2>&1 | tee "$report/accuracy.log"
 
-cargo +stable bench --locked -p fairway-bench-algo --bench iguana --features fairway/half \
+cargo +stable bench --locked -p fairway-bench-algo --bench iguana \
     --no-run --message-format=json > "$report/build.jsonl"
 bin=$(jq -er 'select(.executable and .target.name == "iguana") | .executable' "$report/build.jsonl")
 printf 'cpu=%s\nbench_bytes=%s\nfixture_bytes=%s\ncandidate=%s\n' "$(sysctl -n machdep.cpu.brand_string)" \

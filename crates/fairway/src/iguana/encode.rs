@@ -225,21 +225,9 @@ fn insert(bucket: &mut [u32; 4], pos: usize, tag: u32) {
 
 #[derive(Clone, Copy, Default)]
 struct Match {
-    start: u32,
-    distance: u32,
-    len: u32,
-}
-
-impl Match {
-    // The matcher only sees one 256 KiB chunk. Keep a returned match small
-    // enough for the native ABI to pass it in registers.
-    fn new(start: usize, distance: usize, len: usize) -> Self {
-        Self {
-            start: start as u32,
-            distance: distance as u32,
-            len: len as u32,
-        }
-    }
+    start: usize,
+    distance: usize,
+    len: usize,
 }
 
 fn legal(distance: usize, len: usize) -> bool {
@@ -268,7 +256,6 @@ impl Matcher<'_> {
         floor: usize,
     ) -> Match {
         let mut best = Match::default();
-        let next_pos = pos as u32 + 1;
         // The bucket has four slots; expose each slot at a constant index so
         // the scanner need not address a copied bucket on the stack.
         'chain: {
@@ -276,20 +263,23 @@ impl Matcher<'_> {
                 ($index:literal) => {
                     'entry: {
                         let entry = entries[$index];
-                        // The low 24 bits hold position + 1. The wrapped
-                        // difference also rejects an empty slot (> pos).
-                        let distance = (next_pos.wrapping_sub(entry) & 0x00ff_ffff) as usize;
-                        if distance == 0 || distance > pos {
+                        if entry == 0 {
+                            break 'chain;
+                        }
+                        let at = ((entry & 0x00ff_ffff) - 1) as usize;
+                        if at >= pos {
                             break 'chain;
                         }
                         if entry & 0xff00_0000 != tag {
                             break 'entry;
                         }
-                        let at = pos - distance;
+                        let distance = pos - at;
                         let max_back = at.min(pos - self.literal);
-                        let floor = floor
-                            .max(best.len as usize)
-                            .max(if distance > MAX_SHORT_DISTANCE { 15 } else { 3 });
+                        let floor = floor.max(best.len).max(if distance > MAX_SHORT_DISTANCE {
+                            15
+                        } else {
+                            3
+                        });
                         let diff = (word(self.input, at) ^ cur) & 0x00ff_ffff_ffff_ffff;
                         if diff << 24 != 0 {
                             break 'entry;
@@ -319,8 +309,12 @@ impl Matcher<'_> {
                             .take_while(|(source, dest)| source == dest)
                             .count();
                         let len = forward + back;
-                        if len > best.len as usize && legal(distance, len) {
-                            best = Match::new(pos - back, distance, len);
+                        if len > best.len && legal(distance, len) {
+                            best = Match {
+                                start: pos - back,
+                                distance,
+                                len,
+                            };
                             if len >= NICE_MATCH {
                                 break 'chain;
                             }
@@ -336,7 +330,10 @@ impl Matcher<'_> {
     fn best_at(&mut self, pos: usize, last: usize) -> Match {
         let cur = word(self.input, pos);
         let (bucket, tag) = hash(cur);
-        let mut best = Match::new(pos, 0, 0);
+        let mut best = Match {
+            start: pos,
+            ..Match::default()
+        };
         if self.previous != 0 && self.previous <= pos {
             let at = pos - self.previous;
             let diff = word(self.input, at) ^ cur;
@@ -357,26 +354,24 @@ impl Matcher<'_> {
                 remaining.trailing_zeros() as usize / 8
             };
             if legal(self.previous, len) {
-                best = Match::new(pos + skip, self.previous, len);
+                best = Match {
+                    start: pos + skip,
+                    distance: self.previous,
+                    len,
+                };
             }
         }
 
         let entries = self.chains[bucket];
         insert(&mut self.chains[bucket], pos, tag);
-        if (best.len as usize) < NICE_MATCH {
-            let chain = self.chain_match(entries, pos, cur, tag, best.len as usize + 1);
+        if best.len < NICE_MATCH {
+            let chain = self.chain_match(entries, pos, cur, tag, best.len + 1);
             if chain.len > best.len + 1 {
                 best = chain;
             }
-            if (best.len as usize) < LAZY_MATCH && pos < last {
+            if best.len < LAZY_MATCH && pos < last {
                 let (bucket, tag) = hash(cur >> 8);
-                let chain = self.chain_match(
-                    self.chains[bucket],
-                    pos + 1,
-                    cur >> 8,
-                    tag,
-                    best.len as usize,
-                );
+                let chain = self.chain_match(self.chains[bucket], pos + 1, cur >> 8, tag, best.len);
                 if chain.len > best.len {
                     best = chain;
                 }
@@ -384,11 +379,10 @@ impl Matcher<'_> {
         }
 
         // Keep the tail compatible with Highway's 32-byte match writes.
-        let (last, input_len, tail) = (last as u32, self.input.len() as u32, COPY_TAIL as u32);
         if best.len != 0 && best.start + best.len > last {
-            if best.distance >= tail {
-                if best.start + best.len.next_multiple_of(tail) > input_len {
-                    best.len &= !(tail - 1);
+            if best.distance >= COPY_TAIL {
+                if best.start + best.len.next_multiple_of(COPY_TAIL) > self.input.len() {
+                    best.len &= !(COPY_TAIL - 1);
                 }
             } else if best.start + best.len / best.distance * best.distance > last {
                 best.len = (last - best.start) / best.distance * best.distance;
@@ -416,7 +410,6 @@ fn lz_encode(input: &[u8], chains: &mut [[u32; 4]], streams: &mut [Vec<u8>; STRE
             distance,
             len,
         } = matcher.best_at(pos, last);
-        let (start, distance, len) = (start as usize, distance as usize, len as usize);
         if len < MIN_MATCH {
             pos += STEP;
             continue;
