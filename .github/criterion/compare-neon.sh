@@ -100,6 +100,17 @@ case $scope in
         filter='^math-log-simd/NEON/Log1p/f32x4/(Fairway|Highway)$'
         pairs=1
         ;;
+    fasttan-f32)
+        bench=math
+        fixture=math_tan
+        source=crates/fairway/src/math/trig/tan_packet.rs
+        data_dir=math-tan
+        report_dir=neon-fasttan-f32-ab
+        title='f32 FastTan'
+        prefix='math-tan-simd/NEON/'
+        filter='^math-tan-simd/NEON/FastTan/f32x4/(Fairway|Highway)$'
+        pairs=1
+        ;;
     exp-f64)
         bench=math
         fixture=math_exp
@@ -213,11 +224,15 @@ import sys
 from pathlib import Path
 from statistics import median
 
-from summarize import BASE64_CASE, CASE, MATH_EXP_CASE, MATH_LOG_CASE, SORT_CASE, measurements
+from summarize import BASE64_CASE, CASE, MATH_EXP_CASE, MATH_LOG_CASE, MATH_TAN_CASE, SORT_CASE, measurements
 
 report, candidate = map(Path, sys.argv[1:3])
 bench, title, prefix, pairs, scope = sys.argv[3:]
-math_pattern = MATH_LOG_CASE if scope in ("log-fast", "log1p-f32") else MATH_EXP_CASE
+math_pattern = {
+    "log-fast": MATH_LOG_CASE,
+    "log1p-f32": MATH_LOG_CASE,
+    "fasttan-f32": MATH_TAN_CASE,
+}.get(scope, MATH_EXP_CASE)
 pattern = {"algo": CASE, "base64": BASE64_CASE, "math": math_pattern, "sort": SORT_CASE}[bench]
 unit, scale = ("ns", 1) if bench == "math" else ("ms", 1e6)
 base = measurements(report / "baseline" / "NEON", pattern)

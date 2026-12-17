@@ -188,18 +188,6 @@ jobs:
           name: criterion-neon-hyper
           path: ${{ runner.temp }}/math-hyper/
           if-no-files-found: ignore
-      - name: Original tangent accuracy and Criterion on NEON
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
-        env:
-          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/run-math-neon.sh tan "$BEFORE"
-      - name: Upload NEON tangent original results
-        if: ${{ always() && runner.os == 'macOS' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: criterion-neon-tan
-          path: ${{ runner.temp }}/math-tan/
-          if-no-files-found: ignore
       - name: Original Criterion on NEON
         id: neon
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
@@ -390,4 +378,29 @@ jobs:
         with:
           name: criterion-neon-sort-raw-f32-comparison
           path: ${{ runner.temp }}/neon-sort-f32-partition-ab/
+          if-no-files-found: ignore
+      - name: Original tangent accuracy and Criterion on NEON
+        id: tan-neon
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-math-neon.sh tan "$BEFORE"
+      - name: Upload NEON tangent original results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-tan
+          path: ${{ runner.temp }}/math-tan/
+          if-no-files-found: ignore
+      - name: Compare f32 FastTan with stock on the same NEON runner
+        if: ${{ !cancelled() && steps.tan-neon.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/compare-neon.sh fasttan-f32 "$BEFORE"
+      - name: Upload NEON f32 FastTan comparison
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-fasttan-f32-comparison
+          path: ${{ runner.temp }}/neon-fasttan-f32-ab/
           if-no-files-found: ignore

@@ -119,7 +119,14 @@ macro_rules! tan_packets {
             let u = a * a;
             let p = u.mul_add_precise(u.mul_add_precise(0.0011413062935132635, -0.1122671620241909), 1.0);
             let q = u.mul_add_precise(-0.016338901306484525, 0.40528469663390199);
-            a.copysign(sign) * p / (dx * (a + POLE_HI) * q)
+            let sum = a + POLE_HI;
+            let den = if <$u>::BITS == 32 {
+                // Finish the non-pole factors while the split reduction computes dx.
+                dx * (sum * q)
+            } else {
+                (dx * sum) * q
+            };
+            a.copysign(sign) * p / den
         }
     };
 }
