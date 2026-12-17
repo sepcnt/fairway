@@ -90,7 +90,7 @@ macro_rules! integers {
         $s.vectorize(|| unique_neon_bytes($s, bytemuck::cast_slice_mut($input)))
     };
     (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, halfwords) => {
-        $s.vectorize(|| unique_neon_halfwords::<<fearless_simd::Neon as Simd>::$vector>($s, $input))
+        $s.vectorize(|| unique_neon_halfwords($s, bytemuck::cast_slice_mut($input)))
     };
     (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, qwords) => {
         $s.vectorize(|| unique_neon_qwords($s, bytemuck::cast_slice_mut($input)))
@@ -410,73 +410,64 @@ fn unique_neon_bytes(s: fearless_simd::Neon, input: &mut [u8]) -> usize {
 
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-fn unique_neon_halfwords<V>(s: fearless_simd::Neon, input: &mut [V::Element]) -> usize
-where
-    V: SimdInt<fearless_simd::Neon>,
-    V::Element: From<u8> + Into<i32>,
-{
-    const LANES: usize = 8;
-    const BLOCK: usize = 4 * LANES;
-    let (mut read, mut written) = (1, 1);
+fn unique_neon_halfwords(s: fearless_simd::Neon, input: &mut [u16]) -> usize {
+    use fearless_simd::{u16x8, u16x32};
+
+    const BLOCK: usize = 32;
+    const PACKET: usize = 8;
+    if input.len() <= BLOCK {
+        return unique_vectors::<_, u16x8<_>>(s, input);
+    }
+
     let first = input[0];
-    let anchor = V::splat(s, first);
-    let mut previous = anchor;
-    // A run of the first value needs no writes. Find the next distinct
-    // value before choosing whether the prefix admits an alternating output.
+    let anchor = u16x32::splat(s, first);
+    let (mut read, mut written) = (1, 1);
     let second = loop {
-        if input.len() - read < LANES {
+        let Some(block) = input[read..].first_chunk::<BLOCK>() else {
             return finish_tail(input, read, written, first);
-        }
-        let row = V::from_slice(s, &input[read..read + LANES]);
+        };
+        let row = u16x32::from_slice(s, block);
         let different = row.simd_ne(anchor).to_bitmask();
         if different != 0 {
             break row[different.trailing_zeros() as usize];
         }
-        read += LANES;
+        read += BLOCK;
     };
 
-    // For any prefix containing only those two values, counting transitions
-    // is enough: the surviving runs alternate, even when run lengths vary.
-    let other = V::splat(s, second);
-    let one = V::splat(s, 1u8.into());
-    let zero = V::splat(s, 0u8.into());
-    let binary = |row: V| row.simd_eq(anchor) | row.simd_eq(other);
-    let heads = |row: V, before: V| row.simd_ne(before.slide::<{ LANES - 1 }>(row));
+    let other = u16x32::splat(s, second);
+    let mut last_first = 1u32;
     while let Some(block) = input[read..].first_chunk::<BLOCK>() {
-        let a = V::from_slice(s, &block[..LANES]);
-        let b = V::from_slice(s, &block[LANES..2 * LANES]);
-        let c = V::from_slice(s, &block[2 * LANES..3 * LANES]);
-        let d = V::from_slice(s, &block[3 * LANES..]);
-        if !(binary(a) & binary(b) & binary(c) & binary(d)).all_true() {
+        let row = u16x32::from_slice(s, block);
+        let is_first = row.simd_eq(anchor);
+        if !(is_first | row.simd_eq(other)).all_true() {
             break;
         }
-        // Sum the run boundaries in the vector registers; every lane
-        // contributes at most four counts, regardless of the key values.
-        let ab = heads(a, previous).select(one, zero) + heads(b, a).select(one, zero);
-        let cd = heads(c, b).select(one, zero) + heads(d, c).select(one, zero);
-        let count: i32 = (ab + cd).reduce_sum().into();
-        written += count as usize;
-        previous = d;
+        // A membership transition is a run head in a two-key block.
+        // Keep the boundary bit for the next block or the unrestricted tail.
+        let bits = is_first.to_bitmask() as u32;
+        let heads = bits ^ ((bits << 1) | last_first);
+        written += heads.count_ones() as usize;
+        last_first = bits >> (BLOCK - 1);
         read += BLOCK;
     }
     if written != read && written != 1 {
-        let (rows, tail) = input[..written].as_chunks_mut::<LANES>();
-        let pattern = V::from_fn(s, |lane| if lane % 2 == 0 { first } else { second });
+        let (rows, tail) = input[..written].as_chunks_mut::<BLOCK>();
+        let pattern = u16x32::from_fn(s, |i| if i % 2 == 0 { first } else { second });
         for row in rows {
             pattern.store_slice(row);
         }
         tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
     }
 
-    // After a third value, avoid branching on the per-packet run mask.
-    while input.len() - read >= LANES {
-        let row = V::from_slice(s, &input[read..read + LANES]);
-        let heads = row.simd_ne(previous.slide::<{ LANES - 1 }>(row));
-        written += store_row::<_, V>((row, heads), &mut input[written..written + LANES]);
+    let mut previous = u16x8::splat(s, if last_first != 0 { first } else { second });
+    while let Some(packet) = input[read..].first_chunk::<PACKET>() {
+        let row = u16x8::from_slice(s, packet);
+        let heads = row.simd_ne(previous.slide::<{ PACKET - 1 }>(row));
+        written += store_row::<_, u16x8<_>>((row, heads), &mut input[written..written + PACKET]);
         previous = row;
-        read += LANES;
+        read += PACKET;
     }
-    finish_tail(input, read, written, previous[LANES - 1])
+    finish_tail(input, read, written, previous[PACKET - 1])
 }
 
 #[cfg(target_arch = "aarch64")]

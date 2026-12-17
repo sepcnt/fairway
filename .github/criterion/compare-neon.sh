@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-scope=${1:?expected unique, unique-words, unique-bytes, unique-qwords, base64, base64-decode, byte-compress partition4, sort-leaf32 or exp-f64}
+scope=${1:?expected unique, unique-halfwords, unique-words, unique-bytes, unique-qwords, base64, base64-decode, byte-compress partition4, sort-leaf32 or exp-f64}
 case $scope in
-    unique|unique-words|unique-bytes|unique-qwords)
+    unique|unique-halfwords|unique-words|unique-bytes|unique-qwords)
         bench=algo
         fixture=algo
         source=crates/fairway/src/algo/unique.rs
@@ -133,12 +133,17 @@ fi
 [[ $(uname -s)-$(uname -m) == Darwin-arm64 ]]
 
 interleave=false
-if [[ ${FAIRWAY_NEON_INTERLEAVE-} == 1 && ( $scope == unique-words || $scope == unique-qwords || $scope == base64 ) ]]; then
+focus=
+case $scope in
+    unique-halfwords) focus=20 ;;
+    unique-qwords) focus=50 ;;
+esac
+if [[ ${FAIRWAY_NEON_INTERLEAVE-} == 1 && ( -n $focus || $scope == unique-words || $scope == base64 ) ]]; then
     interleave=true
 fi
 report="$RUNNER_TEMP/$report_dir"
 candidate_data="$RUNNER_TEMP/$data_dir/NEON"
-if [[ $scope == unique-qwords && $interleave == true ]]; then
+if [[ -n $focus && $interleave == true ]]; then
     candidate_data="$report/candidate/NEON"
 fi
 export FAIRWAY_BENCH_ISA=NEON
@@ -256,7 +261,7 @@ if "$interleave"; then
     }
     case_index=0
     while IFS= read -r workload; do
-        if [[ $scope == unique-qwords ]]; then
+        if [[ -n $focus ]]; then
             # Always measure the reference from stock, without running a
             # Fairway workload first in either Highway process.
             measure_case stock "$report/highway-before/NEON" "$workload" Highway highway-before
@@ -267,7 +272,7 @@ if "$interleave"; then
                 measure_case stock "$baseline_data" "$workload" Fairway
                 measure_case candidate "$candidate_data" "$workload" Fairway
             fi
-            if [[ $workload == */random-runs/50 ]]; then
+            if [[ $workload == */random-runs/"$focus" ]]; then
                 # Keep fresh data for each reversed pair rather than
                 # overwriting the original criterion registration.
                 measure_case candidate "$report/repeat-1/candidate/NEON" "$workload" Fairway repeat-1-candidate
@@ -286,7 +291,7 @@ if "$interleave"; then
         case_index=$((case_index + 1))
     done < <(sed -nE 's@/(Fairway|Highway): benchmark$@@p' "$baseline_data/list" | awk '!seen[$0]++')
     test "$case_index" = "$pairs"
-    if [[ $scope != unique-qwords ]]; then
+    if [[ -z $focus ]]; then
         printf '::group::Remaining original NEON Criterion cases\n'
         if [[ $scope == base64 ]]; then
             remaining='^base64/test-derived/NEON/(known-vectors|lengths-0-to-257|malformed)/decode/'
@@ -301,7 +306,7 @@ else
     "$bin" --bench "$filter" --noplot 2>&1 | tee "$CRITERION_HOME/run.log"
 fi
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/criterion python3 - "$report" "$candidate_data" "$bench" "$title" "$prefix" "$pairs" "$scope" "$interleave" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/criterion python3 - "$report" "$candidate_data" "$bench" "$title" "$prefix" "$pairs" "$scope" "$interleave" "$focus" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
 import csv
 import sys
 from pathlib import Path
@@ -310,7 +315,7 @@ from statistics import median
 from summarize import BASE64_CASE, CASE, MATH_EXP_CASE, MATH_LOG_CASE, SORT_CASE, measurements
 
 report, candidate = map(Path, sys.argv[1:3])
-bench, title, prefix, pairs, scope, interleave = sys.argv[3:]
+bench, title, prefix, pairs, scope, interleave, focus = sys.argv[3:]
 math_pattern = MATH_LOG_CASE if scope in ("log-fast", "log1p-f32") else MATH_EXP_CASE
 pattern = {"algo": CASE, "base64": BASE64_CASE, "math": math_pattern, "sort": SORT_CASE}[bench]
 unit, scale = {"math": ("ns", 1), "base64": ("µs", 1e3)}.get(bench, ("ms", 1e6))
@@ -328,12 +333,12 @@ for root in roots:
 if base.keys() != new.keys() or len(base) != int(pairs):
     raise SystemExit(f"The same {pairs} original {title} workloads must be present on both sides.")
 
-if scope == "unique-qwords":
+if focus and interleave == "true":
     h0 = measurements(report / "highway-before" / "NEON", pattern)
     h1 = measurements(report / "highway-after" / "NEON", pattern)
     if not (base.keys() == h0.keys() == h1.keys() == new.keys()):
-        raise SystemExit("Missing an original i64 Unique observation.")
-    print("## macOS ARM64 · Original i64 Unique A/B")
+        raise SystemExit(f"Missing an original {title} observation.")
+    print(f"## macOS ARM64 · Original {title} A/B")
     print("Fairway A/B is interleaved. Both Highway measurements come from one unchanged executable.")
     print("\n| Workload | Fairway stock → candidate | Raw change | Highway before → after |")
     print("| --- | ---: | ---: | ---: |")
@@ -353,7 +358,7 @@ if scope == "unique-qwords":
             after = h1[op, key]["Highway"]
             raw = candidate_values[0] / stock[0]
             raw_changes.append(raw)
-            if key.endswith("/random-runs/50"):
+            if key.endswith(f"/random-runs/{focus}"):
                 focus_raw = raw
             relative = candidate_values[0] / ((before[0] * after[0]) ** 0.5)
             writer.writerow((key, *stock, *candidate_values, *before, *after, raw, relative,
@@ -370,9 +375,9 @@ if scope == "unique-qwords":
         candidate_values = candidate_repeat[case_key]["Fairway"]
         raw = candidate_values[0] / baseline[0]
         repeats.append(raw)
-        print(f"\n{attempt}: random-runs/50 {baseline[0]/scale:.3f} → "
+        print(f"\n{attempt}: random-runs/{focus} {baseline[0]/scale:.3f} → "
               f"{candidate_values[0]/scale:.3f} ms ({raw-1:+.1%}).")
-    print(f"\nMedian random-runs/50 across three paired observations "
+    print(f"\nMedian random-runs/{focus} across three paired observations "
           f"{median([*repeats, focus_raw])-1:+.1%}.")
     raise SystemExit(0)
 
