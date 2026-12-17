@@ -133,7 +133,7 @@ fi
 [[ $(uname -s)-$(uname -m) == Darwin-arm64 ]]
 
 interleave=false
-if [[ $scope == unique-words && ${FAIRWAY_NEON_INTERLEAVE-} == 1 ]]; then
+if [[ ${FAIRWAY_NEON_INTERLEAVE-} == 1 && ( $scope == unique-words || $scope == base64 ) ]]; then
     interleave=true
 fi
 report="$RUNNER_TEMP/$report_dir"
@@ -202,7 +202,7 @@ else
         done
     }
     if "$interleave"; then
-        tmp_bin=$(mktemp -d "$RUNNER_TEMP/fairway-i32.XXXXXX")
+        tmp_bin=$(mktemp -d "$RUNNER_TEMP/fairway-neon.XXXXXX")
         restore_interleave() {
             install_sources "$candidate"
             if [[ -f $tmp_bin/candidate ]]; then
@@ -238,14 +238,14 @@ test "$(grep -c ': benchmark$' "$CRITERION_HOME/list")" = "$((2 * pairs))"
 if "$interleave"; then
     mv -- "$bin" "$tmp_bin/stock"
     install_sources "$candidate"
-    "$tmp_bin/candidate" --list "$filter" > "$candidate_data/i32-list"
-    cmp "$candidate_data/i32-list" "$CRITERION_HOME/list"
+    "$tmp_bin/candidate" --list "$filter" > "$candidate_data/compared-list"
+    cmp "$candidate_data/compared-list" "$CRITERION_HOME/list"
     baseline_data="$CRITERION_HOME"
     : > "$baseline_data/run.log"
     : > "$candidate_data/run.log"
     measure_case() {
         local side=$1 destination=$2 workload=$3
-        printf '::group::NEON i32 Unique %s %s\n' "$side" "$workload"
+        printf '::group::NEON %s %s %s\n' "$title" "$side" "$workload"
         CRITERION_HOME="$destination" "$tmp_bin/$side" --bench \
             "^${workload}/(Fairway|Highway)$" --noplot 2>&1 | tee -a "$destination/run.log"
         printf '::endgroup::\n'
@@ -263,8 +263,12 @@ if "$interleave"; then
     done < <(sed -nE 's@/(Fairway|Highway): benchmark$@@p' "$baseline_data/list" | awk '!seen[$0]++')
     test "$case_index" = "$pairs"
     printf '::group::Remaining original NEON Criterion cases\n'
-    CRITERION_HOME="$candidate_data" "$tmp_bin/candidate" --bench \
-        '^algo/(copy-if/10000/NEON/|unique/10000/NEON/(u8|i16|i64)/)' --noplot 2>&1 |
+    if [[ $scope == base64 ]]; then
+        remaining='^base64/test-derived/NEON/(known-vectors|lengths-0-to-257|malformed)/decode/'
+    else
+        remaining='^algo/(copy-if/10000/NEON/|unique/10000/NEON/(u8|i16|i64)/)'
+    fi
+    CRITERION_HOME="$candidate_data" "$tmp_bin/candidate" --bench "$remaining" --noplot 2>&1 |
         tee -a "$candidate_data/run.log"
     printf '::endgroup::\n'
 else
@@ -283,7 +287,7 @@ report, candidate = map(Path, sys.argv[1:3])
 bench, title, prefix, pairs, scope, interleave = sys.argv[3:]
 math_pattern = MATH_LOG_CASE if scope in ("log-fast", "log1p-f32") else MATH_EXP_CASE
 pattern = {"algo": CASE, "base64": BASE64_CASE, "math": math_pattern, "sort": SORT_CASE}[bench]
-unit, scale = ("ns", 1) if bench == "math" else ("ms", 1e6)
+unit, scale = {"math": ("ns", 1), "base64": ("µs", 1e3)}.get(bench, ("ms", 1e6))
 base = measurements(report / "baseline" / "NEON", pattern)
 roots = [candidate]
 if scope == "sort-leaf32":

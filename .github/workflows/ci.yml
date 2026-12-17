@@ -312,8 +312,15 @@ jobs:
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
           cmake --build "$RUNNER_TEMP/highway" --target fairway_base64_fixture --parallel
           mkdir -p "$CRITERION_HOME"
-          cargo +stable bench --locked -p fairway-bench-algo --bench base64 -- --noplot 2>&1 |
-            tee "$CRITERION_HOME/run.log"
+          baseline=$(git show -s --format='%(trailers:key=Base64-Compare,valueonly)' HEAD)
+          if [[ $baseline =~ ^[0-9a-f]{40}$ ]] &&
+              git merge-base --is-ancestor "$baseline" HEAD &&
+              ! git diff --quiet "$baseline" HEAD -- crates/fairway/src/base64.rs; then
+            FAIRWAY_NEON_INTERLEAVE=1 bash .github/criterion/compare-neon.sh base64 "$baseline"
+          else
+            cargo +stable bench --locked -p fairway-bench-algo --bench base64 -- --noplot 2>&1 |
+              tee "$CRITERION_HOME/run.log"
+          fi
           python3 .github/criterion/summarize.py "$RUNNER_TEMP/base64" 'macOS ARM64' Base64 >> "$GITHUB_STEP_SUMMARY"
       - name: Upload NEON Base64 Criterion results
         if: ${{ always() && runner.os == 'macOS' }}
@@ -321,6 +328,13 @@ jobs:
         with:
           name: criterion-neon-base64
           path: ${{ runner.temp }}/base64/
+          if-no-files-found: ignore
+      - name: Upload NEON Base64 encode comparison
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-base64-encode-comparison
+          path: ${{ runner.temp }}/neon-base64-ab/
           if-no-files-found: ignore
       - name: Original BitPack Criterion on NEON
         if: ${{ steps.iguana-scope.outputs.compile_only != 'true' && !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}

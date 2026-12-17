@@ -112,28 +112,45 @@ mod encode_packets {
     pub(super) fn portable<S: Simd>(s: S, input: &[u8], output: &mut [u8]) -> usize {
         use fearless_simd::{u8x16, u32x4};
 
+        // Each fourth byte is ignored by sextets. Keep the final selector
+        // in bounds even after rebasing the four triples by four bytes.
+        const LAYOUT: [u8; 16] = {
+            let mut indices = EXPAND;
+            indices[15] = 11;
+            indices
+        };
+        let blocks = input.len() / 12;
+        let ordinary = (input.len() - 16) / 12 + 1;
         s.vectorize(
             #[inline(always)]
             || {
-                let expand = u8x16::load_array(s, EXPAND);
+                let expand = u8x16::load_array(s, LAYOUT);
                 let offsets = u8x16::load_array(s, OFFSETS.map(|delta| delta as u8));
                 let letters = u8x16::splat(s, 13);
-                let (destinations, _) = output.as_chunks_mut::<16>();
-                // Consume four triples per tile. The scalar suffix handles
-                // a last tile without a full-width load and any padding.
-                for (src, dst) in input.windows(16).step_by(12).zip(destinations) {
+                let encode = |src: &[u8], layout| {
                     let packed = u8x16::from_slice(s, src)
-                        .swizzle_dyn(expand)
+                        .swizzle_dyn(layout)
                         .bitcast::<u32x4<_>>();
                     let packed = sextets(packed).bitcast::<u8x16<_>>();
                     let class = packed
                         .simd_lt(26u8)
                         .select(letters, packed.saturating_sub(51u8));
-                    (packed + offsets.swizzle_dyn(class)).store_slice(dst);
+                    packed + offsets.swizzle_dyn(class)
+                };
+                let (destinations, _) = output.as_chunks_mut::<16>();
+                for (src, dst) in input.windows(16).step_by(12).zip(destinations.iter_mut()) {
+                    encode(src, expand).store_slice(dst);
+                }
+                if ordinary != blocks {
+                    // Rebase the last four triples onto the last in-bounds
+                    // load. No padding, overread, or masked store is needed.
+                    let offset = 4 - (input.len() - blocks * 12) as u8;
+                    encode(&input[input.len() - 16..], expand + offset)
+                        .store_slice(&mut destinations[ordinary]);
                 }
             },
         );
-        ((input.len() - 16) / 12 + 1) * 12
+        blocks * 12
     }
 }
 
