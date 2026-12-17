@@ -38,6 +38,7 @@ filter='^base64/test-derived/NEON/lengths-0-to-257/encode/(Fairway|Highway)$'
 printf 'head=%s\nstock=%s\ntrial=%s\ncpu=%s\nfilter=%s\n' \
     "$head" "$stock" "$trial" "$(sysctl -n machdep.cpu.brand_string)" "$filter" > "$report/provenance.txt"
 export FAIRWAY_BENCH_ISA=NEON
+printf 'warm_up_s=0.5\nmeasurement_s=0.8\nsamples_per_arm=100\n' >> "$report/provenance.txt"
 
 build_variant() {
     local name=$1 revision=$2 bin
@@ -59,24 +60,35 @@ run_period() {
     local period=$1 name=$2 data="$report/$1-$2/NEON"
     mkdir -p "$data"
     printf '::group::NEON Base64 period %s %s\n' "$period" "$name"
-    CRITERION_HOME="$data" "$tmp/$name" --bench "$filter" --noplot 2>&1 | tee "$data/run.log"
+    CRITERION_HOME="$data" "$tmp/$name" --bench "$filter" --noplot \
+        --warm-up-time 0.5 --measurement-time 0.8 2>&1 | tee "$data/run.log"
     printf '::endgroup::\n'
 }
-run_period 01 stock
-run_period 02 trial
-run_period 03 trial
-run_period 04 stock
+# Alternate the starting side across three short blocks. Keep the original
+# Criterion sample count and workload, but bring adjacent controls closer.
+period=0
+for order in 'stock trial trial stock' 'trial stock stock trial' 'stock trial trial stock'; do
+    for name in $order; do
+        period=$((period + 1))
+        printf -v label '%02d' "$period"
+        run_period "$label" "$name"
+    done
+done
 
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/criterion python3 - "$report" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
 import csv
 import sys
 from pathlib import Path
+from statistics import median
 
 from summarize import BASE64_CASE, measurements
 
 root = Path(sys.argv[1])
 key = ("test-derived", "base64/test-derived/NEON/lengths-0-to-257/encode")
-periods = ("01-stock", "02-trial", "03-trial", "04-stock")
+order = ("stock", "trial", "trial", "stock")
+periods = tuple(f"{i:02d}-{side}" for i, side in enumerate(
+    order + ("trial", "stock", "stock", "trial") + order, 1
+))
 s = []
 for period in periods:
     results = measurements(root / period / "NEON", BASE64_CASE)
@@ -85,7 +97,8 @@ for period in periods:
     s.append((period, results[key]["Fairway"], results[key]["Highway"]))
 
 print("## Original NEON Base64 drift retest")
-print("Same runner and Highway fixture; stock, trial, trial, stock. No other Base64 cases sampled.")
+print("Same runner and pinned Highway fixture; three blocks alternate A–B–B–A and B–A–A–B.")
+print("Original 0–257 encode workload, 100 samples per arm, shorter warm-up and measurement windows.")
 print("\n| Period | Fairway (µs) | Highway (µs) |")
 print("| --- | ---: | ---: |")
 with (root / "periods.csv").open("w", newline="") as out:
@@ -96,17 +109,25 @@ with (root / "periods.csv").open("w", newline="") as out:
         writer.writerow((period, *f, *h))
         print(f"| {period} | {f[0]/1000:.3f} | {h[0]/1000:.3f} |")
 
+adjusted_changes = []
+raw_changes = []
 with (root / "contrasts.csv").open("w", newline="") as out:
     writer = csv.writer(out)
     writer.writerow(("stock_period", "trial_period", "raw_ratio", "highway_control_ratio",
                      "adjusted_ratio", "highway_intervals_disjoint"))
-    for stock, trial in ((s[0], s[1]), (s[3], s[2])):
+    for i in range(0, len(s), 2):
+        first, second = s[i:i + 2]
+        stock, trial = (first, second) if first[0].endswith("stock") else (second, first)
         pf, ph = stock[1:]
         cf, ch = trial[1:]
         raw, drift = cf[0] / pf[0], ch[0] / ph[0]
         adjusted = raw / drift
+        raw_changes.append(raw)
+        adjusted_changes.append(adjusted)
         disjoint = ph[2] < ch[1] or ch[2] < ph[1]
         writer.writerow((stock[0], trial[0], raw, drift, adjusted, disjoint))
         print(f"\n{stock[0]} → {trial[0]}: Fairway {raw-1:+.1%}; Highway {drift-1:+.1%}; "
               f"adjusted {adjusted-1:+.1%}.")
+print(f"\nMedian raw {median(raw_changes)-1:+.1%}; median adjusted {median(adjusted_changes)-1:+.1%}; "
+      f"adjusted range {min(adjusted_changes)-1:+.1%} to {max(adjusted_changes)-1:+.1%}.")
 PY
