@@ -30,6 +30,13 @@ case "$family" in
         shim=(benches/highway/algo-shim/src/math_tan.rs benches/highway/algo-shim/src/math_tan_packet.rs)
         production=(crates/fairway/src/math/trig)
         ;;
+    atan)
+        title=MathAtan
+        filter='^math-atan-simd/NEON/(Atan|FastAtan|FastAtanPositive|Atan2|FastAtan2)/(f32x4|f64x2)/(Fairway|Highway)$'
+        expected=20
+        shim=(benches/highway/algo-shim/src/math_atan.rs benches/highway/algo-shim/src/math_atan_native.rs benches/highway/algo-shim/src/math_atan_packet.rs)
+        production=(crates/fairway/src/math/trig/atan.rs crates/fairway/src/math/trig/atan_packet.rs)
+        ;;
     *) echo "Unknown NEON math family: $family" >&2; exit 2 ;;
 esac
 

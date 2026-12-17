@@ -40,6 +40,13 @@ bool fairway_math_native_supported(bool);
   uint64_t fairway_arctan_##Op##_z4_f64x8 Args;
 FAIRWAY_ATAN_OPS(FW_DECL)
 #undef FW_DECL
+#elif HWY_ARCH_ARM_A64
+bool fairway_math_native_neon_supported();
+#define FW_DECL(Name, Op, ScalarId, NativeId, Args) \
+  uint64_t fairway_arctan_##Op##_neon_f32x4 Args; \
+  uint64_t fairway_arctan_##Op##_neon_f64x2 Args;
+FAIRWAY_ATAN_OPS(FW_DECL)
+#undef FW_DECL
 #endif
 }
 #endif
@@ -67,14 +74,22 @@ enum {
 
 template <class D, unsigned Op>
 uint64_t NativeAtan(D d, double y, double x = 0.0) {
-#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4
+#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4 || \
+    (HWY_ARCH_ARM_A64 && (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES))
 #define FW_CALL(Shape)                                                       \
   if constexpr (Op == 0) return fairway_arctan_atan_##Shape(y);               \
   else if constexpr (Op == 1) return fairway_arctan_fastatan_##Shape(y);      \
   else if constexpr (Op == 2) return fairway_arctan_fastatanpositive_##Shape(y); \
   else if constexpr (Op == 3) return fairway_arctan_atan2_##Shape(y, x);       \
   else return fairway_arctan_fastatan2_##Shape(y, x)
-#if HWY_TARGET == HWY_AVX2
+#if HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES
+  (void)d;
+  if constexpr (sizeof(TFromD<D>) == 4) {
+    FW_CALL(neon_f32x4);
+  } else {
+    FW_CALL(neon_f64x2);
+  }
+#elif HWY_TARGET == HWY_AVX2
   if constexpr (sizeof(TFromD<D>) == 4) {
     if (Lanes(d) <= 4) { FW_CALL(a2_f32x4); }
     else { FW_CALL(a2_f32x8); }
@@ -157,9 +172,16 @@ uint64_t Bits(T value) {
 struct EnumerateAtan {
   template <class T, class D>
   void operator()(T, D d) {
+#if HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES
+    // Return native entrypoints only for that callback's actual packet width.
+    const bool native_shape = sizeof(T) * Lanes(d) == 16;
+#else
+    const bool native_shape = true;
+#endif
 #define FW_EMIT(Name, Op, ScalarId, NativeId, Args)                                                    \
     Emit({#Name, uint32_t(sizeof(T) * 8), uint32_t(Lanes(d)),                  \
-          &Call##Name##Input<D, 0>, &Call##Name##Input<D, 1>, &Call##Name##Input<D, 2>});
+          &Call##Name##Input<D, 0>, &Call##Name##Input<D, 1>, \
+          native_shape ? &Call##Name##Input<D, 2> : nullptr});
     FAIRWAY_ATAN_OPS(FW_EMIT)
 #undef FW_EMIT
   }
@@ -190,6 +212,11 @@ extern "C" bool fairway_math_atan_enumerate(int64_t target, bool native,
   SetSupportedTargetsForTest(0);
 #if HWY_ARCH_X86
   if (native && !fairway_math_native_supported(target == HWY_AVX3_ZEN4)) return false;
+#elif HWY_ARCH_ARM_A64
+  if (native && ((target != HWY_NEON && target != HWY_NEON_WITHOUT_AES) ||
+                 !fairway_math_native_neon_supported())) {
+    return false;
+  }
 #else
   if (native) return false;
 #endif

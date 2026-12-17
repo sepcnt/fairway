@@ -1160,7 +1160,7 @@ mod image;
 mod int_hash;
 mod intdiv;
 mod math_atan;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 mod math_atan_native;
 mod math_atan_packet;
 mod math_exp;
