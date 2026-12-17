@@ -229,9 +229,11 @@ dependencies = [
 name = "fairway-highway-algo-shim"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "fairway",
  "fairytile",
  "fearless_simd",
+ "libloading",
  "rayon",
 ]
 

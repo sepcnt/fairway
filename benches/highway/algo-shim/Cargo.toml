@@ -7,7 +7,14 @@ publish.workspace = true
 [lib]
 crate-type = ["staticlib"]
 
+[[bench]]
+name = "iguana-ci"
+path = "../../algo/benches/iguana.rs"
+harness = false
+required-features = ["iguana-ci"]
+
 [features]
+iguana-ci = []
 bench-force-avx2 = ["internal-force-avx2"]
 internal-force-avx2 = ["fairway/internal-force-avx2"]
 
@@ -16,3 +23,7 @@ fairway = { workspace = true, features = ["half"] }
 fearless_simd.workspace = true
 fairytile.workspace = true
 rayon.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+libloading.workspace = true

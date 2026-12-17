@@ -3,6 +3,19 @@ set -euo pipefail
 
 before=${1-}
 candidate=$(git rev-parse HEAD)
+compile_only=false
+probe=$(git show -s --format='%(trailers:key=Iguana-Compile-Only,valueonly)' "$candidate")
+# A marked build-only change must leave the implementation and workloads
+# byte-for-byte identical. Exercise the actual compiler and fixture, not timing.
+if [[ $probe =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$probe" "$candidate" &&
+    git diff --quiet "$probe" "$candidate" -- Cargo.toml crates benches upstream patches \
+        ':(exclude)benches/highway/algo-shim/Cargo.toml'; then
+    compile_only=true
+fi
+if [[ $before == --compile-only ]]; then
+    echo "$compile_only"
+    exit 0
+fi
 verified=$(git show -s --format='%(trailers:key=Iguana-Verified,valueonly)' "$candidate")
 # A performance-only revert can reuse the recorded original result if the
 # complete implementation, workload and dependencies match that ancestor.
@@ -18,7 +31,8 @@ if [[ $before =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$before^{commit}" 2>/dev/
         benches/algo/benches/iguana.rs benches/algo/benches/support/mod.rs \
         benches/highway/CMakeLists.txt benches/highway/iguana-fixture.cc \
         benches/highway/original-iguana-ans-model.cc benches/highway/original-iguana-decode.cc \
-        benches/highway/algo-shim/src/lib.rs upstream/fearless_simd upstream/highway; then
+        benches/highway/algo-shim/Cargo.toml benches/highway/algo-shim/src/lib.rs \
+        upstream/fearless_simd upstream/highway; then
         echo 'NEON Iguana inputs unchanged.'
         exit 0
     fi
@@ -37,7 +51,16 @@ export FAIRWAY_BENCH_ISA=NEON
 fixture="$RUNNER_TEMP/highway/libfairway_iguana_fixture.dylib"
 shim="$CARGO_TARGET_DIR/release/libfairway_highway_algo_shim.a"
 mkdir -p "$data"
-cargo +stable build --locked --release -p fairway-highway-algo-shim
+# Request both release targets in one Cargo graph. The standalone benchmark
+# uses the same source/IDs as the public fairway-bench-algo entry.
+printf 'start_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$report/compile.txt"
+cargo +stable build --locked --release -p fairway-highway-algo-shim --lib --bench iguana-ci \
+    --features iguana-ci --message-format=json > "$report/build.jsonl"
+printf 'end_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$report/compile.txt"
+jq -s '[.[] | select(.reason=="compiler-artifact" and .target.name=="fairway") |
+    {features,fresh}]' "$report/build.jsonl" > "$report/fairway-builds.json"
+bin=$(jq -er 'select(.executable and .target.name == "iguana-ci") | .executable' "$report/build.jsonl")
+test -s "$shim"
 cmake -S benches/highway -B "$RUNNER_TEMP/highway" -DFAIRWAY_ORIGINAL_ALGO_LIB="$shim"
 cmake --build "$RUNNER_TEMP/highway" \
     --target upstream_iguana_ans_model_on_fairway upstream_iguana_decode_on_fairway fairway_iguana_fixture --parallel
@@ -48,9 +71,6 @@ cmake --build "$RUNNER_TEMP/highway" \
     echo 'Original NEON ANS and block encoder checks passed.'
 ) 2>&1 | tee "$report/accuracy.log"
 
-cargo +stable bench --locked -p fairway-bench-algo --bench iguana \
-    --no-run --message-format=json > "$report/build.jsonl"
-bin=$(jq -er 'select(.executable and .target.name == "iguana") | .executable' "$report/build.jsonl")
 printf 'cpu=%s\nbench_bytes=%s\nfixture_bytes=%s\ncandidate=%s\n' "$(sysctl -n machdep.cpu.brand_string)" \
     "$(stat -f '%z' "$bin")" "$(stat -f '%z' "$fixture")" "$candidate" > "$report/provenance.txt"
 prefix='iguana/dickens/NEON'
@@ -59,6 +79,15 @@ prefix='iguana/dickens/NEON'
     FAIRWAY_BENCH_FIXTURE="$fixture" CRITERION_HOME="$data" "$bin" --list "^$prefix/" > "$data/list"
 )
 test "$(grep -c ': benchmark$' "$data/list")" = 14
+if "$compile_only"; then
+    {
+        echo '## Original NEON Iguana build reuse'
+        echo 'The original correctness checks passed and all 14 Criterion arms registered. No performance sampling was run.'
+        printf 'Fairway target artifacts: %s\n' "$(jq 'length' "$report/fairway-builds.json")"
+        printf 'Fairway target rebuilt: %s\n' "$(jq '[.[] | select(.fresh == false)] | length' "$report/fairway-builds.json")"
+    } | tee -a "$GITHUB_STEP_SUMMARY"
+    exit 0
+fi
 
 measure() {
     local label=$1 dylib=$2 dest=$3 filter=$4
