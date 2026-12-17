@@ -214,22 +214,10 @@ fn narrow_blocks<
     } else {
         (T::WIDTH, BITS)
     };
-    let (input, output) =
-        if cfg!(target_arch = "aarch64") && T::WIDTH == 8 && BITS == 7 && lanes == 16 {
-            // NEON byte rows contain 16 lanes. Validate the same extents
-            // directly from the two fixed block strides.
-            let (read_bytes, write_bytes) = if INVERSE { (112, 128) } else { (128, 112) };
-            (
-                input.get(..blocks.checked_mul(read_bytes)?)?,
-                output.get_mut(..blocks.checked_mul(write_bytes)?)?,
-            )
-        } else {
-            let lanes_in_batch = lanes.checked_mul(blocks)?;
-            (
-                input.get(..read.checked_mul(lanes_in_batch)?)?,
-                output.get_mut(..write.checked_mul(lanes_in_batch)?)?,
-            )
-        };
+    // Validate both sides against the same batch of lanes.
+    let lanes_in_batch = lanes.checked_mul(blocks)?;
+    let input = input.get(..read.checked_mul(lanes_in_batch)?)?;
+    let output = output.get_mut(..write.checked_mul(lanes_in_batch)?)?;
     if T::WIDTH == 8 && BITS == 8 {
         // The full-byte layout leaves every row unchanged. Wider rows
         // keep their native SIMD copy schedule.
