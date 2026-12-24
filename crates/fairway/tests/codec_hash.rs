@@ -15,6 +15,10 @@ fn striped_hash_agrees_across_step_and_padding_boundaries() {
             let expected = key.hash_scalar(nonce, input);
             assert_eq!(key.hash(nonce, input), expected);
             assert_eq!(state.finalize(&key, nonce, &input[257..]), expected);
+            // A complete unit leaves live delayed words and no buffered tail.
+            let mut aligned = key.state();
+            aligned.update(&input[..256]);
+            assert_eq!(aligned.finalize(&key, nonce, &input[256..]), expected);
         }
     }
     check(LeMacKey::<2>::new([7; 16]));

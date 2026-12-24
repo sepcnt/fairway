@@ -13,7 +13,12 @@ const ZERO: Block = [0; 16];
 const WORDS: usize = 9;
 const MAX_ROUNDS: usize = 10;
 const MAX_BUFFER: usize = 256;
-const TILE: usize = 16 * 1024;
+// Tune only the cache footprint, not the available implementations.
+const TILE: usize = if cfg!(target_arch = "aarch64") {
+    16 * 1024
+} else {
+    4 * 1024
+};
 const STREAM: usize = 1 << 20;
 const PI: Block = [
     0x24, 0x3f, 0x6a, 0x88, 0x85, 0xa3, 0x08, 0xd3, 0x13, 0x19, 0x8a, 0x2e, 0x03, 0x70, 0x73, 0x44,
@@ -71,6 +76,13 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
 
     /// Hash one message without retaining incremental state.
     pub fn hash(&self, nonce: Block, input: &[u8]) -> Block {
+        self.hash_from(None, nonce, input)
+    }
+
+    #[inline]
+    fn hash_from(&self, prefix: Option<&Accumulator<S>>, nonce: Block, input: &[u8]) -> Block {
+        let words = prefix.map_or(&self.init, |p| &p.words);
+        let delay = prefix.map(|p| &p.delay);
         #[cfg(any(
             target_arch = "x86",
             target_arch = "x86_64",
@@ -87,10 +99,10 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
                         #[inline(always)]
                         || {
                             if S == 2 {
-                                self.hash_pair::<true>(aes, pair, nonce, input)
+                                self.hash_pair::<true>(aes, pair, prefix, nonce, input)
                             } else {
                                 Accumulator::finish::<_, F, true>(
-                                    aes, self, &self.init, None, nonce, input,
+                                    aes, self, words, delay, nonce, input,
                                 )
                             }
                         },
@@ -99,16 +111,16 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
                 if S == 2 {
                     return pair.vectorize(
                         #[inline(always)]
-                        |pair| self.hash_pair::<false>(aes, pair, nonce, input),
+                        |pair| self.hash_pair::<false>(aes, pair, prefix, nonce, input),
                     );
                 }
             }
             return aes.vectorize(
                 #[inline(always)]
-                |aes| Accumulator::finish::<_, F, false>(aes, self, &self.init, None, nonce, input),
+                |aes| Accumulator::finish::<_, F, false>(aes, self, words, delay, nonce, input),
             );
         }
-        self.hash_scalar(nonce, input)
+        Accumulator::finish_scalar(self, words, delay, nonce, input)
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -117,17 +129,19 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
         &self,
         aes: fearless_simd::Aes,
         pair: AesPair,
+        prefix: Option<&Accumulator<S>>,
         nonce: Block,
         input: &[u8],
     ) -> Block {
         // Each 32-byte word is already laid out as the two independent stripes.
         const STEP: usize = 4 * 32;
         let zero = AesPairBlock::from_halves(&ZERO, &ZERO);
+        let words = prefix.map_or(&self.init, |p| &p.words);
         let mut stripe = Stripe {
-            words: core::array::from_fn(|i| {
-                AesPairBlock::from_halves(&self.init[0][i], &self.init[1][i])
+            words: core::array::from_fn(|i| AesPairBlock::from_halves(&words[0][i], &words[1][i])),
+            delay: prefix.map_or([zero; 4], |p| {
+                core::array::from_fn(|i| AesPairBlock::from_halves(&p.delay[0][i], &p.delay[1][i]))
             }),
-            delay: [zero; 4],
         };
         let load = |step: &[u8; STEP]| {
             let words = step.as_chunks::<32>().0;
@@ -422,8 +436,9 @@ impl<W: Copy> Stripe<W> {
         mut data: &[Block],
     ) {
         let step = 4 * S;
-        // Four steps keep a single stripe live without spilling on NEON.
-        if cfg!(target_arch = "aarch64") {
+        // Four steps amortize the strided loads for dual-stripe AES.
+        // NEON also has room for four steps in the single-stripe case.
+        if S == 2 || cfg!(target_arch = "aarch64") {
             data = self.absorb_groups::<A, S, 4>(aes, stripe, data);
         }
         data = self.absorb_groups::<A, S, 2>(aes, stripe, data);
@@ -478,53 +493,20 @@ impl<const S: usize> LeMacState<S> {
         nonce: Block,
         suffix: &[u8],
     ) -> Block {
-        #[cfg(any(
-            target_arch = "x86",
-            target_arch = "x86_64",
-            all(target_arch = "aarch64", target_endian = "little")
-        ))]
-        if let Some(aes) = fearless_simd::Aes::detect() {
-            return aes.vectorize(
-                #[inline(always)]
-                |aes| {
-                    self.finalize_with(aes, suffix, |accum, tail| {
-                        Accumulator::finish::<_, F, false>(
-                            aes,
-                            key,
-                            &accum.words,
-                            Some(&accum.delay),
-                            nonce,
-                            tail,
-                        )
-                    })
-                },
-            );
-        }
-        self.finalize_with(Scalar, suffix, |accum, tail| {
-            Accumulator::finish_scalar(key, &accum.words, Some(&accum.delay), nonce, tail)
-        })
-    }
-
-    #[inline(always)]
-    fn finalize_with<A: Rounds>(
-        &self,
-        aes: A,
-        suffix: &[u8],
-        finish: impl FnOnce(&Accumulator<S>, &[u8]) -> Block,
-    ) -> Block {
+        // Reuse the one-shot kernel for the suffix, including paired AES.
         if self.filled == 0 {
-            return finish(&self.accum, suffix);
+            return key.hash_from(Some(&self.accum), nonce, suffix);
         }
         let mut buffer = self.buffer;
         let take = suffix.len().min(Self::UNIT - self.filled);
         let end = self.filled + take;
         buffer[self.filled..end].copy_from_slice(&suffix[..take]);
         if end < Self::UNIT {
-            finish(&self.accum, &buffer[..end])
+            key.hash_from(Some(&self.accum), nonce, &buffer[..end])
         } else {
             let mut accum = self.accum;
-            accum.absorb_with(aes, &buffer[..end]);
-            finish(&accum, &suffix[take..])
+            accum.absorb(&buffer[..end]);
+            key.hash_from(Some(&accum), nonce, &suffix[take..])
         }
     }
 }
