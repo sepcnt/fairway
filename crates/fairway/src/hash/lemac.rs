@@ -86,35 +86,7 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
             }
             return aes.vectorize(
                 #[inline(always)]
-                |aes| {
-                    // Two independent stripes fit the 32 AArch64 vector registers.
-                    // One pass saves a second read of large buffers; short inputs
-                    // are cheaper without the intermediate state handoff.
-                    if cfg!(target_arch = "aarch64") && S == 2 && input.len() >= 32 * 1024 {
-                        let mut state = self.initial();
-                        let (steps, tail) = input.as_chunks::<{ Accumulator::<2>::STEP_BYTES }>();
-                        let mut a = state.stripe(aes, 0);
-                        let mut b = state.stripe(aes, 1);
-                        for step in steps {
-                            let blocks = step.as_chunks::<16>().0;
-                            a.step(aes, Accumulator::<2>::load_step(aes, 0, blocks));
-                            b.step(aes, Accumulator::<2>::load_step(aes, 1, blocks));
-                        }
-                        for (s, stripe) in [a, b].into_iter().enumerate() {
-                            state.words[s] = stripe.words.map(|word| aes.bytes(word));
-                            state.delay[s] = stripe.delay.map(|word| aes.bytes(word));
-                        }
-                        return Accumulator::finish(
-                            aes,
-                            self,
-                            &state.words,
-                            Some(&state.delay),
-                            nonce,
-                            tail,
-                        );
-                    }
-                    Accumulator::finish(aes, self, &self.init, None, nonce, input)
-                },
+                |aes| Accumulator::finish(aes, self, &self.init, None, nonce, input),
             );
         }
         self.hash_scalar(nonce, input)
@@ -143,10 +115,12 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
             core::array::from_fn(|i| AesPairBlock::load(&words[i]))
         };
         let (steps, tail) = input.as_chunks::<STEP>();
-        let (pairs, last) = steps.as_chunks::<2>();
-        for [a, b] in pairs {
+        let (groups, last) = steps.as_chunks::<4>();
+        for [a, b, c, d] in groups {
             stripe.step(pair, load(a));
             stripe.step(pair, load(b));
+            stripe.step(pair, load(c));
+            stripe.step(pair, load(d));
         }
         for final_step in last {
             stripe.step(pair, load(final_step));
@@ -361,6 +335,19 @@ impl<W: Copy> Stripe<W> {
         mut data: &[Block],
     ) {
         let step = 4 * S;
+        // Four steps keep a single stripe live without spilling a second
+        // stripe on NEON. The two-step loop also handles the remainder.
+        if cfg!(target_arch = "aarch64") {
+            while let Some((bulk, rest)) = data.split_at_checked(4 * step) {
+                for i in 0..4 {
+                    self.step(
+                        aes,
+                        Accumulator::<S>::load_step(aes, stripe, &bulk[i * step..]),
+                    );
+                }
+                data = rest;
+            }
+        }
         while let Some((pair, rest)) = data.split_at_checked(2 * step) {
             let (first, second) = pair.split_at(step);
             self.step(aes, Accumulator::<S>::load_step(aes, stripe, first));

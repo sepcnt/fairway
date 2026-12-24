@@ -6,7 +6,8 @@ fn striped_hash_agrees_across_step_and_padding_boundaries() {
         let nonce = [9; 16];
         let data: Vec<_> = (0..65539).map(|i| (i * 37 + i / 53) as u8).collect();
         for len in [
-            1023, 1024, 1025, 1151, 1152, 1153, 2305, 32767, 32768, 32769, 65539,
+            511, 512, 513, 639, 640, 767, 768, 895, 896, 1023, 1024, 1025, 1151, 1152, 1153, 2305,
+            32767, 32768, 32769, 65539,
         ] {
             let input = &data[..len];
             let mut state = key.state();
@@ -18,6 +19,24 @@ fn striped_hash_agrees_across_step_and_padding_boundaries() {
     }
     check(LeMacKey::<2>::new([7; 16]));
     check(LeMacKey::<2, true>::public());
+}
+
+#[test]
+fn iguana_ans_round_trips_across_vector_and_word_tails() {
+    use iguana::ans;
+    let mut scratch = vec![0; ans::scratch_size(8192).unwrap()];
+    for alphabet in [1, 13, 256] {
+        let data: Vec<_> = (0..8192)
+            .map(|i| ((i * 193 + i / 23) % alphabet) as u8)
+            .collect();
+        for n in [31, 32, 33, 511, 512, 513, 8191, 8192] {
+            let input = &data[..n];
+            let stream = ans::encode(input, &mut scratch).unwrap();
+            let mut output = vec![0xff; n];
+            ans::decode_simd(stream, &mut output).unwrap();
+            assert_eq!(output, input);
+        }
+    }
 }
 
 #[test]

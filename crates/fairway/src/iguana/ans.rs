@@ -510,14 +510,27 @@ macro_rules! simd_decoder {
         ) -> Option<()> {
             use fearless_simd::{prelude::*, $vector};
             let (model, payload, single) = parse_model(input)?;
-            if single.is_some() {
-                // The last slot is a sentinel with a different frequency for
-                // the same symbol, so it is not an algebraic symbol entry.
-                let mut table = [0; TOTAL as usize];
-                model.dense(single, &mut table);
-                return decode_payload(payload, &table, output);
+            // At one vector per half, a single gather replaces two dependent
+            // lookups. Narrower vectors favor the smaller split table.
+            enum Lookup<'a> {
+                Dense(fearless_simd::WordTable<'a>),
+                Split(&'a SymbolTable),
             }
-            let table = SymbolTable::new(&model);
+            let mut dense;
+            let split;
+            let table = if $width == HALF || single.is_some() {
+                dense = [0; TOTAL as usize];
+                model.dense(single, &mut dense);
+                // The last slot of a single-symbol model has a distinct
+                // frequency and cannot use the split representation.
+                if $width != HALF {
+                    return decode_payload(payload, &dense, output);
+                }
+                Lookup::Dense(fearless_simd::WordTable::new(&dense)?)
+            } else {
+                split = SymbolTable::new(&model);
+                Lookup::Split(&split)
+            };
             let (mut initial, words) = initial_states(payload)?;
             let (groups, _) = output.as_chunks_mut::<LANES>();
             let (consumed, words) = s.vectorize(
@@ -562,16 +575,28 @@ macro_rules! simd_decoder {
                             ($index:expr) => {{
                                 let state = &mut states[$index];
                                 let dst = &mut destinations[$index];
-                                let slot = *state & mask12;
-                                let mut slots = [0u32; WIDTH];
-                                slot.store_array(&mut slots);
-                                let codes = std::array::from_fn(|lane| {
-                                    let symbol = table.slots[(slots[lane] & (TOTAL - 1)) as usize];
-                                    dst[lane] = symbol;
-                                    table.freq_cum[symbol as usize]
-                                });
-                                let codes = $vector::load_array(s, codes);
-                                *state = (codes & mask12) * (*state >> SCALE) + (slot - (codes >> 16));
+                                match table {
+                                    Lookup::Dense(entries) => {
+                                        let codes = s.gather_word_table(entries, *state);
+                                        let mut bytes = [0; WIDTH];
+                                        (codes >> 24).store_array(&mut bytes);
+                                        *dst = bytes.map(|v| v as u8);
+                                        *state = (codes & mask12) * (*state >> SCALE)
+                                            + ((codes >> SCALE) & mask12);
+                                    }
+                                    Lookup::Split(table) => {
+                                        let slot = *state & mask12;
+                                        let mut slots = [0u32; WIDTH];
+                                        slot.store_array(&mut slots);
+                                        let codes = std::array::from_fn(|lane| {
+                                            let symbol = table.slots[(slots[lane] & (TOTAL - 1)) as usize];
+                                            dst[lane] = symbol;
+                                            table.freq_cum[symbol as usize]
+                                        });
+                                        let codes = $vector::load_array(s, codes);
+                                        *state = (codes & mask12) * (*state >> SCALE) + (slot - (codes >> 16));
+                                    }
+                                }
                             }};
                         }
                         fairytile::unroll!($vectors, decode_vector!);
@@ -585,7 +610,11 @@ macro_rules! simd_decoder {
                     (consumed, words)
                 },
             );
-            decode_remaining(|slot| table.entry(slot), &mut initial, words, &mut output[consumed..])
+            let entry = |slot| match table {
+                Lookup::Dense(entries) => entries.word(slot),
+                Lookup::Split(table) => table.entry(slot),
+            };
+            decode_remaining(entry, &mut initial, words, &mut output[consumed..])
         }
     };
 }
