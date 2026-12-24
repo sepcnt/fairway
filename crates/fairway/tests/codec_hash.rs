@@ -51,6 +51,20 @@ fn streaming_hash_preserves_delayed_words_across_tiles() {
 }
 
 #[test]
+fn striped_hash_handles_streaming_tiles_and_a_partial_step() {
+    let data: Vec<_> = (0..(4 << 20) + 3 * 16384 + 391)
+        .map(|i| (i * 37 + i / 53) as u8)
+        .collect();
+    let key = LeMacKey::<2>::new([17; 16]);
+    let mut state = key.state();
+    for chunk in data.chunks(4096) {
+        state.update(chunk);
+    }
+    let expected = state.finalize(&key, [5; 16], &[]);
+    assert_eq!(key.hash([5; 16], &data), expected);
+}
+
+#[test]
 fn iguana_ans_round_trips_across_vector_and_word_tails() {
     use iguana::ans;
     let mut scratch = vec![0; ans::scratch_size(8192).unwrap()];

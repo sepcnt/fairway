@@ -170,6 +170,24 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
                 stripe.step(pair, load(step));
             }
         }
+        // Hint once per page, not once per cache line. Walking every line
+        // competes with the contiguous VAES loads on streaming inputs.
+        const PAGE_STEPS: usize = 4096 / STEP;
+        let (tiles, last) = if WIDE && input.len() > 4 << 20 {
+            last.as_chunks::<{ 4 * PAGE_STEPS }>()
+        } else {
+            (&[][..], last)
+        };
+        for (i, tile) in tiles.iter().enumerate() {
+            if let Some(ahead) = tiles.get(i + 2) {
+                for page in ahead.as_chunks::<PAGE_STEPS>().0 {
+                    fearless_simd::prefetch_read(&page[0][0]);
+                }
+            }
+            for step in tile {
+                stripe.step(pair, load(step));
+            }
+        }
         for final_step in last {
             stripe.step(pair, load(final_step));
         }
