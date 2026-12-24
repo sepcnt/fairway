@@ -519,23 +519,17 @@ impl Default for EncodedChunk {
     }
 }
 
-/// Chunk-parallel Iguana encoder with a fixed, reusable worker pool.
+/// Chunk-parallel Iguana encoder with reusable worker scratch.
 pub struct ParallelEncoder {
-    pool: rayon::ThreadPool,
+    pool: super::ChunkPool,
     workers: Vec<EncodeWorkspace>,
     chunks: Vec<EncodedChunk>,
 }
 
 impl ParallelEncoder {
-    /// Create a pool with the requested total number of workers.
+    /// Count the caller as one of the requested workers.
     pub fn new(workers: usize) -> Option<Self> {
-        if workers == 0 {
-            return None;
-        }
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads((workers - 1).max(1))
-            .build()
-            .ok()?;
+        let pool = super::ChunkPool::new(workers)?;
         Some(Self {
             pool,
             workers: (0..workers).map(|_| EncodeWorkspace::default()).collect(),

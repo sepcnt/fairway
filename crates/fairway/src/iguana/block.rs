@@ -297,24 +297,18 @@ fn decompress_serial<S: DecodeScratch + ?Sized>(
     }
 }
 
-/// Reusable worker pool and scratch for decoding independently framed chunks.
+/// Reusable worker scratch for decoding independently framed chunks.
 pub struct ParallelDecoder {
-    pool: rayon::ThreadPool,
+    pool: super::ChunkPool,
     scratch: Vec<Vec<u8>>,
     commands: Vec<Command>,
     reserved_parallel: bool,
 }
 
 impl ParallelDecoder {
-    /// Create a pool with the requested total number of workers.
+    /// Count the caller as one of the requested workers.
     pub fn new(workers: usize) -> Option<Self> {
-        if workers == 0 {
-            return None;
-        }
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads((workers - 1).max(1))
-            .build()
-            .ok()?;
+        let pool = super::ChunkPool::new(workers)?;
         Some(Self {
             pool,
             scratch: vec![Vec::new(); workers],

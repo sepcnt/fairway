@@ -51,7 +51,7 @@ impl Workspace {
         self.decoder()?.reserve(size)
     }
 
-    /// Get the encoder with its retained buffers and pool.
+    /// Get the encoder with its retained buffers.
     pub fn encoder(&mut self) -> Option<&mut ParallelEncoder> {
         if self.encoder.is_none() {
             self.encoder = Some(ParallelEncoder::new(self.workers)?);
@@ -59,7 +59,7 @@ impl Workspace {
         self.encoder.as_mut()
     }
 
-    /// Get the decoder with its retained buffers and pool.
+    /// Get the decoder with its retained buffers.
     pub fn decoder(&mut self) -> Option<&mut ParallelDecoder> {
         if self.decoder.is_none() {
             self.decoder = Some(ParallelDecoder::new(self.workers)?);
@@ -68,10 +68,28 @@ impl Workspace {
     }
 }
 
+struct ChunkPool(Option<rayon::ThreadPool>);
+
+impl ChunkPool {
+    fn new(workers: usize) -> Option<Self> {
+        let helpers = workers.checked_sub(1)?;
+        // On macOS, newly scoped helpers sustain parallelism across short
+        // decode batches where waking the retained pool can leave cores idle.
+        if helpers == 0 || cfg!(target_os = "macos") {
+            return Some(Self(None));
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(helpers)
+            .build()
+            .ok()
+            .map(|pool| Self(Some(pool)))
+    }
+}
+
 // The calling thread is one of the requested workers. Only handing out the
 // next disjoint chunk is serialized; each worker owns its scratch throughout.
 fn run_chunks<W: Send, I: Iterator + Send>(
-    pool: &rayon::ThreadPool,
+    pool: &ChunkPool,
     workers: &mut [W],
     chunks: I,
     process: impl Fn(&mut W, I::Item) -> Option<()> + Sync,
@@ -86,11 +104,25 @@ fn run_chunks<W: Send, I: Iterator + Send>(
         }
     };
     let (caller, helpers) = workers.split_first_mut()?;
-    pool.in_place_scope(|scope| {
-        for helper in helpers {
-            scope.spawn(|_| drain(helper));
-        }
-        drain(caller);
-    });
+    if let Some(pool) = &pool.0 {
+        pool.in_place_scope(|scope| {
+            for helper in helpers {
+                scope.spawn(|_| drain(helper));
+            }
+            drain(caller);
+        });
+    } else {
+        std::thread::scope(|scope| {
+            for helper in helpers {
+                if std::thread::Builder::new()
+                    .spawn_scoped(scope, || drain(helper))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            drain(caller);
+        });
+    }
     pending.into_inner().unwrap().map(|_| ())
 }
