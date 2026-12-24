@@ -1,0 +1,90 @@
+diff --git a/fearless_simd/src/avx512_scalef.rs b/fearless_simd/src/avx512_scalef.rs
+new file mode 100644
+index 0000000..f6b6857
+--- /dev/null
++++ b/fearless_simd/src/avx512_scalef.rs
+@@ -0,0 +1,68 @@
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++
++#[cfg(target_arch = "x86")]
++use core::arch::x86 as arch;
++#[cfg(target_arch = "x86_64")]
++use core::arch::x86_64 as arch;
++
++use crate::{Avx512, ExtractToken, SimdBase, SimdInto, f32x4, f32x8, f32x16, f64x2, f64x4, f64x8};
++
++/// AVX-512 floating-point exponent scaling.
++pub trait Avx512Scale: SimdBase<Avx512> {
++    /// Multiply by two to the power of the floor of each exponent lane.
++    ///
++    /// This uses the hardware SCALEF instruction, including IEEE overflow
++    /// and subnormal rounding for finite inputs.
++    fn mul_by_floor_pow2(self, exponent: Self) -> Self;
++
++    /// Scale active lanes and return positive zero in inactive lanes.
++    fn mul_by_floor_pow2_or_zero(self, exponent: Self, active: Self::Mask) -> Self;
++}
++
++macro_rules! scalef {
++    ($(($vec:ident, $reg:ident, $op:ident, $kernel:ident, $masked_op:ident, $masked_kernel:ident)),+ $(,)?) => {
++        $(
++            impl Avx512Scale for $vec<Avx512> {
++                #[inline(always)]
++                fn mul_by_floor_pow2(self, exponent: Self) -> Self {
++                    // SAFETY: the operands carry the exact AVX-512 token.
++                    unsafe { $kernel(self, exponent) }
++                }
++
++                #[inline(always)]
++                fn mul_by_floor_pow2_or_zero(self, exponent: Self, active: Self::Mask) -> Self {
++                    // SAFETY: the vector and mask carry the AVX-512 token.
++                    unsafe { $masked_kernel(self, exponent, active) }
++                }
++            }
++
++            #[target_feature(enable = "avx512f,avx512vl")]
++            #[inline]
++            unsafe fn $kernel(x: $vec<Avx512>, e: $vec<Avx512>) -> $vec<Avx512> {
++                let token = x.token();
++                let a: arch::$reg = x.into();
++                let b: arch::$reg = e.into();
++                arch::$op(a, b).simd_into(token)
++            }
++
++            #[target_feature(enable = "avx512f,avx512vl")]
++            #[inline]
++            unsafe fn $masked_kernel(
++                x: $vec<Avx512>,
++                e: $vec<Avx512>,
++                active: <$vec<Avx512> as SimdBase<Avx512>>::Mask,
++            ) -> $vec<Avx512> {
++                arch::$masked_op(active.val, x.into(), e.into()).simd_into(x.token())
++            }
++        )+
++    };
++}
++
++scalef! {
++    (f32x4, __m128, _mm_scalef_ps, scalef_f32x4, _mm_maskz_scalef_ps, masked_scalef_f32x4),
++    (f32x8, __m256, _mm256_scalef_ps, scalef_f32x8, _mm256_maskz_scalef_ps, masked_scalef_f32x8),
++    (f32x16, __m512, _mm512_scalef_ps, scalef_f32x16, _mm512_maskz_scalef_ps, masked_scalef_f32x16),
++    (f64x2, __m128d, _mm_scalef_pd, scalef_f64x2, _mm_maskz_scalef_pd, masked_scalef_f64x2),
++    (f64x4, __m256d, _mm256_scalef_pd, scalef_f64x4, _mm256_maskz_scalef_pd, masked_scalef_f64x4),
++    (f64x8, __m512d, _mm512_scalef_pd, scalef_f64x8, _mm512_maskz_scalef_pd, masked_scalef_f64x8),
++}
+diff --git a/fearless_simd/src/lib.rs b/fearless_simd/src/lib.rs
+index 3831efa..8d2b981 100644
+--- a/fearless_simd/src/lib.rs
++++ b/fearless_simd/src/lib.rs
+@@ -931,6 +931,11 @@ mod neon_bf16;
+ #[cfg(target_arch = "aarch64")]
+ pub use neon_bf16::NeonBf16;
+
++#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
++mod avx512_scalef;
++#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
++pub use avx512_scalef::Avx512Scale;
++
+ /// Give the current CPU a temporal read hint for a live borrowed address.
+ /// Unsupported target baselines treat this as a no-op.
+ #[inline(always)]

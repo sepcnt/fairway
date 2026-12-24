@@ -12,4 +12,4 @@ if [[ -n $(git -C "$upstream" status --porcelain --untracked-files=normal) ]]; t
     exit 1
 fi
 
-git -C "$upstream" apply "$patches/fearless-simd-fairway.patch"
+git -C "$upstream" apply "$patches"/fearless-simd/*.patch

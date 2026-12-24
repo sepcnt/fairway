@@ -47,7 +47,7 @@ jobs:
         id: cache-keys
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
         env:
-          RUST_INPUTS: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/fearless-simd-fairway.patch') }}
+          RUST_INPUTS: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/fearless-simd/*.patch') }}
           HIGHWAY_INPUTS: ${{ hashFiles('benches/highway/CMakeLists.txt', 'benches/highway/**/*.cc', 'benches/highway/**/*.h', 'benches/highway/**/*.hpp', '.github/criterion/run-sort-neon.sh') }}
         run: |
           set -o pipefail

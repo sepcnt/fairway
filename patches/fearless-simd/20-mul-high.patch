@@ -1,0 +1,59 @@
+diff --git a/fearless_simd/src/generated/avx2.rs b/fearless_simd/src/generated/avx2.rs
+index 30cbc59..065dea2 100644
+--- a/fearless_simd/src/generated/avx2.rs
++++ b/fearless_simd/src/generated/avx2.rs
+@@ -109,6 +109,16 @@ impl Simd for Avx2 {
+     type mask32s = mask32x8<Self>;
+     type mask64s = mask64x4<Self>;
+     #[inline(always)]
++    fn mul_high_i16s(self, a: Self::i16s, b: Self::i16s) -> Self::i16s {
++        crate::kernel!(
++            #[inline(always)]
++            fn kernel(token: Avx2, a: i16x16<Avx2>, b: i16x16<Avx2>) -> i16x16<Avx2> {
++                _mm256_mulhi_epi16(a.into(), b.into()).simd_into(token)
++            }
++        );
++        kernel(self, a, b)
++    }
++    #[inline(always)]
+     fn level(self) -> Level {
+         Level::Avx2(self)
+     }
+diff --git a/fearless_simd/src/generated/avx512.rs b/fearless_simd/src/generated/avx512.rs
+index df31e61..8e42f97 100644
+--- a/fearless_simd/src/generated/avx512.rs
++++ b/fearless_simd/src/generated/avx512.rs
+@@ -383,6 +383,16 @@ impl Simd for Avx512 {
+     type mask32s = mask32x16<Self>;
+     type mask64s = mask64x8<Self>;
+     #[inline(always)]
++    fn mul_high_i16s(self, a: Self::i16s, b: Self::i16s) -> Self::i16s {
++        crate::kernel!(
++            #[inline(always)]
++            fn kernel(token: Avx512, a: i16x32<Avx512>, b: i16x32<Avx512>) -> i16x32<Avx512> {
++                _mm512_mulhi_epi16(a.into(), b.into()).simd_into(token)
++            }
++        );
++        kernel(self, a, b)
++    }
++    #[inline(always)]
+     fn level(self) -> Level {
+         Level::Avx512(self)
+     }
+diff --git a/fearless_simd/src/generated/simd_trait.rs b/fearless_simd/src/generated/simd_trait.rs
+index 2b227c5..ab20828 100644
+--- a/fearless_simd/src/generated/simd_trait.rs
++++ b/fearless_simd/src/generated/simd_trait.rs
+@@ -62,6 +62,12 @@ pub trait Simd:
+     + arch_types::ArchTypes
+     + 'static
+ {
++    /// Signed upper half of each native-width 16-by-16-bit product.
++    #[inline(always)]
++    fn mul_high_i16s(self, a: Self::i16s, b: Self::i16s) -> Self::i16s {
++        let (lo, hi) = a.widening_mul(b);
++        (lo >> 16).narrow(hi >> 16)
++    }
+     #[doc = r" A native-width SIMD vector of [`f32`]s."]
+     type f32s: SimdFloat<
+             Self,
