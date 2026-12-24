@@ -11,6 +11,12 @@ backend operations used by sorting, exact stores, B-tree prefetch, math,
 hashing and dot products. The unmodified crates.io package alone does
 not provide these interfaces.
 
+Use upstream widening, pairwise dot products and truncating narrows for
+Wasm as well as native targets. NEON and Wasm share the register shuffle
+for byte compression; the caller copies only the selected prefix. The
+partition fallback is shared, with overrides only for the integer shapes
+used by the sort kernels.
+
 ## Updating the backend
 
 Keep the gitlink, workspace version and Cargo.lock in sync. Port changes
@@ -20,7 +26,8 @@ mark new source files with `git add -N` inside the submodule, then run
 from the Fairway root:
 
 ```sh
-git -C upstream/fearless_simd diff HEAD --output=../../patches/fearless-simd-fairway.patch -- fearless_simd/src
+git -C upstream/fearless_simd -c diff.suppressBlankEmpty=true diff HEAD \
+    --output=../../patches/fearless-simd-fairway.patch -- fearless_simd/src
 ```
 
 The script accepts a clean checkout path as its first argument for testing

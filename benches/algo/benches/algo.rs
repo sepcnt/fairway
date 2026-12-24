@@ -50,7 +50,7 @@ fn rust_copy_if<T: CopyElement + From<u8>>(buffers: &[Raw]) -> usize {
     total
 }
 
-mod support;
+use fairway_bench_algo as support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut c = Criterion::default()

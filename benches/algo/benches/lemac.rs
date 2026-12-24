@@ -1,4 +1,4 @@
-//! Criterion wrapper for the exact original LeMac AVX2 rows.
+//! Criterion wrapper for the exact original LeMac rows.
 
 use core::{ffi::c_void, hint::black_box, slice};
 use criterion::{Criterion, Throughput};
@@ -72,7 +72,7 @@ unsafe extern "C" fn fairway<const S: usize, const F: bool, const SCALAR: bool>(
     }
 }
 
-mod support;
+use fairway_bench_algo as support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut criterion = Criterion::default().configure_from_args();
@@ -86,6 +86,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("FAIRWAY_LEMAC_MODE must be scalar or native".into()),
     };
     let mode = if scalar { "scalar" } else { "native" };
+    let isa = support::isa();
+    let target = support::target_bit(&isa)?;
+    #[cfg(target_arch = "aarch64")]
+    if isa == "NEON" && !scalar && !std::arch::is_aarch64_feature_detected!("aes") {
+        return Err("native NEON LeMac requires ARM AES".into());
+    }
     // SAFETY: symbols belong to the pinned workload fixture and its library
     // remains loaded until the final case (including key destruction).
     let lib = unsafe { Library::new(path)? };
@@ -107,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         if !unsafe {
             prepare(
-                1 << 9,
+                target,
                 kind as u32,
                 &mut ops,
                 original.data().as_mut_ptr(),
@@ -116,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &mut sizes,
             )
         } {
-            return Err("stock AVX2 LeMac workload unavailable".into());
+            return Err("requested stock LeMac workload unavailable".into());
         }
         let hw = ops.run.ok_or("missing original LeMac operation")?;
         let fw: Run;
@@ -162,7 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ours.data().copy_from_slice(original.data());
         for size in sizes {
             let mut group =
-                criterion.benchmark_group(format!("lemac/{mode}-vs-AVX2/{label}/{size}"));
+                criterion.benchmark_group(format!("lemac/{mode}-vs-{isa}/{label}/{size}"));
             group.throughput(Throughput::Bytes(size as u64));
             let sample = unsafe { input() };
             for (participant, run, key, data) in [

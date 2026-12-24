@@ -17,17 +17,13 @@ impl Drop for Live {
     }
 }
 
-mod support;
+use fairway_bench_algo as support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut criterion = Criterion::default().configure_from_args();
     let (path, isa) = support::fixture("stream_triad")?;
     let rows = ["Scalar", "SIMD", "Threaded scalar", "Threaded SIMD"];
-    let target = match isa.as_str() {
-        "AVX2" => 1 << 9,
-        "AVX3_ZEN4" => 1 << 6,
-        _ => return Err("not an approved baseline target".into()),
-    };
+    let target = support::baseline_target(&isa)?;
     // SAFETY: the fixture's ABI owns each state until drop, and the library
     // stays open until every benchmark callback and state has been released.
     let library = unsafe { Library::new(path)? };

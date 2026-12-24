@@ -33,7 +33,7 @@ unsafe extern "C" fn record(context: *mut c_void, row: *const Row) {
     unsafe { &mut *context.cast::<Vec<Row>>() }.push(unsafe { *row });
 }
 
-mod support;
+use fairway_bench_algo as support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut c = Criterion::default().configure_from_args();
@@ -55,13 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("tan", true) => b"fairway_math_tan_enumerate",
         _ => return Err("not an original math fixture and implementation".into()),
     };
-    let target = match isa.as_str() {
-        "AVX2" => 1 << 9,
-        "AVX3_ZEN4" => 1 << 6,
-        "NEON" => 1 << 28,
-        "NEON_WITHOUT_AES" => 1 << 29,
-        _ => return Err("not an approved baseline target".into()),
-    };
+    let target = support::target_bit(&isa)?;
     let path = support::fixture_path(&format!("math_{family}"))?;
     // SAFETY: the fixture stays loaded while its names and callbacks are used.
     let lib = unsafe { Library::new(path)? };

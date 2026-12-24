@@ -772,10 +772,10 @@ index 0000000..7ab0a78
 +}
 diff --git a/fearless_simd/src/compress_store.rs b/fearless_simd/src/compress_store.rs
 new file mode 100644
-index 0000000..e929296
+index 0000000..e6489e2
 --- /dev/null
 +++ b/fearless_simd/src/compress_store.rs
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,135 @@
 +// SPDX-License-Identifier: Apache-2.0 OR MIT
 +
 +use core::mem::MaybeUninit;
@@ -911,106 +911,14 @@ index 0000000..e929296
 +        );
 +    }
 +}
-+
-+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-+mod wasm {
-+    use core::arch::wasm32::{i8x16_swizzle, u64x2, v128, v128_store};
-+
-+    use crate::{WasmSimd128, mask8x16, prelude::*, u8x16};
-+
-+    // Move each half's compacted indices to the output prefix. Bytes after
-+    // both source halves have no meaning and are never written to the user.
-+    const JOIN: [[u8; 16]; 9] = {
-+        let mut table = [[u8::MAX; 16]; 9];
-+        let mut low = 0;
-+        while low <= 8 {
-+            let mut lane = 0;
-+            while lane < 16 {
-+                if lane < low {
-+                    table[low][lane] = lane as u8;
-+                } else if lane < low + 8 {
-+                    table[low][lane] = (lane - low + 8) as u8;
-+                }
-+                lane += 1;
-+            }
-+            low += 1;
-+        }
-+        table
-+    };
-+
-+    impl WasmSimd128 {
-+        /// Stably write only the selected lanes, returning the count and unused destination.
-+        /// If the selected prefix does not fit, leave the destination unchanged.
-+        #[inline(always)]
-+        pub fn compress_store_u8x16(
-+            self,
-+            values: u8x16<Self>,
-+            mask: mask8x16<Self>,
-+            destination: &mut [u8],
-+        ) -> Option<(usize, &mut [u8])> {
-+            let bits = mask.to_bitmask() as u16;
-+            let count = bits.count_ones() as usize;
-+            let (prefix, rest) = destination.split_at_mut_checked(count)?;
-+            if count == 16 {
-+                // SAFETY: prefix contains exactly 16 exclusive writable bytes.
-+                // The Wasm v128 store accepts unaligned destinations.
-+                unsafe { v128_store(prefix.as_mut_ptr().cast(), values.into()) };
-+            } else if count != 0 {
-+                let [low, high] = bits.to_le_bytes();
-+                let half = &crate::support::COMPRESS_8_CONTROLS;
-+                let lo = half[usize::from(low)];
-+                let hi = half[usize::from(high)] | 0x0808_0808_0808_0808;
-+                let join: v128 =
-+                    u8x16::load_array_ref(self, &JOIN[low.count_ones() as usize]).into();
-+                let control = i8x16_swizzle(u64x2(lo, hi), join);
-+                let packed = i8x16_swizzle(values.into(), control);
-+                // SAFETY: packed has 16 initialized bytes; count < 16 here.
-+                // The exclusive destination prefix contains exactly count
-+                // bytes and cannot alias the local vector.
-+                unsafe {
-+                    core::ptr::copy_nonoverlapping(
-+                        (&raw const packed).cast::<u8>(),
-+                        prefix.as_mut_ptr(),
-+                        count,
-+                    )
-+                };
-+            }
-+            Some((count, rest))
-+        }
-+    }
-+}
 diff --git a/fearless_simd/src/generated/avx2.rs b/fearless_simd/src/generated/avx2.rs
-index 30cbc59..227e59e 100644
+index 30cbc59..514700e 100644
 --- a/fearless_simd/src/generated/avx2.rs
 +++ b/fearless_simd/src/generated/avx2.rs
-@@ -94,6 +94,134 @@ impl ArchTypes for Avx2 {
+@@ -94,6 +94,86 @@ impl ArchTypes for Avx2 {
      type mask64x8 = crate::support::Aligned512<[__m256i; 2usize]>;
  }
  impl Simd for Avx2 {
-+    #[inline(always)]
-+    fn partition_f32x8(self, values: f32x8<Self>, mask: mask32x8<Self>) -> (f32x8<Self>, usize) {
-+        crate::kernel!(
-+            #[inline(always)]
-+            fn kernel(
-+                token: Avx2,
-+                values: f32x8<Avx2>,
-+                mask: mask32x8<Avx2>,
-+            ) -> (f32x8<Avx2>, usize) {
-+                let bits = token.to_bitmask_mask32x8(mask) as usize & 255;
-+                let control: __m256i = crate::transmute::checked_transmute_copy(
-+                    &crate::support::compact_256::COMPRESS_32[bits],
-+                );
-+                let reordered =
-+                    _mm256_permutevar8x32_epi32(_mm256_castps_si256(values.into()), control);
-+                let result = reordered;
-+                (
-+                    _mm256_castsi256_ps(result).simd_into(token),
-+                    bits.count_ones() as usize,
-+                )
-+            }
-+        );
-+        kernel(self, values, mask)
-+    }
 +    #[inline(always)]
 +    fn partition_i32x8(self, values: i32x8<Self>, mask: mask32x8<Self>) -> (i32x8<Self>, usize) {
 +        crate::kernel!(
@@ -1047,30 +955,6 @@ index 30cbc59..227e59e 100644
 +                let reordered = _mm256_permutevar8x32_epi32(values.into(), control);
 +                let result = reordered;
 +                (result.simd_into(token), bits.count_ones() as usize)
-+            }
-+        );
-+        kernel(self, values, mask)
-+    }
-+    #[inline(always)]
-+    fn partition_f64x4(self, values: f64x4<Self>, mask: mask64x4<Self>) -> (f64x4<Self>, usize) {
-+        crate::kernel!(
-+            #[inline(always)]
-+            fn kernel(
-+                token: Avx2,
-+                values: f64x4<Avx2>,
-+                mask: mask64x4<Avx2>,
-+            ) -> (f64x4<Avx2>, usize) {
-+                let bits = token.to_bitmask_mask64x4(mask) as usize & 15;
-+                let control: __m256i = crate::transmute::checked_transmute_copy(
-+                    &crate::support::compact_256::COMPRESS_64[bits],
-+                );
-+                let reordered =
-+                    _mm256_permutevar8x32_epi32(_mm256_castpd_si256(values.into()), control);
-+                let result = reordered;
-+                (
-+                    _mm256_castsi256_pd(result).simd_into(token),
-+                    bits.count_ones() as usize,
-+                )
 +            }
 +        );
 +        kernel(self, values, mask)
@@ -1118,7 +1002,7 @@ index 30cbc59..227e59e 100644
      type f32s = f32x8<Self>;
      type f64s = f64x4<Self>;
      type u8s = u8x32<Self>;
-@@ -109,6 +237,72 @@ impl Simd for Avx2 {
+@@ -109,6 +189,72 @@ impl Simd for Avx2 {
      type mask32s = mask32x8<Self>;
      type mask64s = mask64x4<Self>;
      #[inline(always)]
@@ -1273,19 +1157,13 @@ index df31e61..5d31951 100644
          Level::Avx512(self)
      }
 diff --git a/fearless_simd/src/generated/neon.rs b/fearless_simd/src/generated/neon.rs
-index e71bcb9..651baaa 100644
+index e71bcb9..310b0a8 100644
 --- a/fearless_simd/src/generated/neon.rs
 +++ b/fearless_simd/src/generated/neon.rs
-@@ -89,6 +89,51 @@ impl ArchTypes for Neon {
+@@ -89,6 +89,39 @@ impl ArchTypes for Neon {
      type mask64x8 = crate::support::Aligned512<int64x2x4_t>;
  }
  impl Simd for Neon {
-+    #[inline(always)]
-+    fn partition_f32x8(self, values: f32x8<Self>, mask: mask32x8<Self>) -> (f32x8<Self>, usize) {
-+        let bits = mask.to_bitmask() as usize & 255;
-+        let indices = u8x32::simd_from(self, crate::support::neon_partition::PARTITION_32[bits].0);
-+        (values.swizzle_dyn(indices), bits.count_ones() as usize)
-+    }
 +    #[inline(always)]
 +    fn partition_i32x8(self, values: i32x8<Self>, mask: mask32x8<Self>) -> (i32x8<Self>, usize) {
 +        let bits = mask.to_bitmask() as usize & 255;
@@ -1296,12 +1174,6 @@ index e71bcb9..651baaa 100644
 +    fn partition_u32x8(self, values: u32x8<Self>, mask: mask32x8<Self>) -> (u32x8<Self>, usize) {
 +        let bits = mask.to_bitmask() as usize & 255;
 +        let indices = u8x32::simd_from(self, crate::support::neon_partition::PARTITION_32[bits].0);
-+        (values.swizzle_dyn(indices), bits.count_ones() as usize)
-+    }
-+    #[inline(always)]
-+    fn partition_f64x4(self, values: f64x4<Self>, mask: mask64x4<Self>) -> (f64x4<Self>, usize) {
-+        let bits = mask.to_bitmask() as usize & 15;
-+        let indices = u8x32::simd_from(self, crate::support::neon_partition::PARTITION_64[bits].0);
 +        (values.swizzle_dyn(indices), bits.count_ones() as usize)
 +    }
 +    #[inline(always)]
@@ -1328,10 +1200,11 @@ index e71bcb9..651baaa 100644
      type f32s = f32x4<Self>;
      type f64s = f64x2<Self>;
      type u8s = u8x16<Self>;
-@@ -1294,20 +1339,17 @@ impl Simd for Neon {
+@@ -1293,21 +1326,7 @@ impl Simd for Neon {
+     }
      #[inline(always)]
      fn compress_u8x16(self, values: u8x16<Self>, mask: mask8x16<Self>) -> u8x16<Self> {
-         let mask_bits = self.to_bitmask_mask8x16(mask);
+-        let mask_bits = self.to_bitmask_mask8x16(mask);
 -        let mut control = [u8::MAX; 16];
 -        let mut output_lane = 0;
 -        for block in 0..16 / 8 {
@@ -1346,22 +1219,12 @@ index e71bcb9..651baaa 100644
 -        }
 -        let control = u8x16::simd_from(self, control);
 -        self.swizzle_dyn_precise_u8x16(values, control)
-+        let lo = (mask_bits & 255) as usize;
-+        let hi = ((mask_bits >> 8) & 255) as usize;
-+        let count = usize::from(crate::support::COMPACT_8_COUNTS[lo]);
-+        let first = crate::support::COMPRESS_8_CONTROLS[lo];
-+        let second = crate::support::COMPRESS_8_CONTROLS[hi] | 0x0808_0808_0808_0808;
-+        // Pack each eight-byte half, then append the second after the
-+        // live prefix of the first with the shared register splice table.
-+        let independent = (u128::from(first) | (u128::from(second) << 64)).to_le_bytes();
-+        let halves = self.swizzle_dyn_precise_u8x16(values, u8x16::simd_from(self, independent));
-+        let splice = crate::support::COMPACT_8_SPLICE_CONTROLS[count].to_le_bytes();
-+        self.swizzle_dyn_precise_u8x16(halves, u8x16::simd_from(self, splice))
++        crate::support::compress_bytes(self, values, mask)
      }
      #[inline(always)]
      fn compress_merge_u8x16(
 diff --git a/fearless_simd/src/generated/simd_trait.rs b/fearless_simd/src/generated/simd_trait.rs
-index 2b227c5..97e586d 100644
+index 2b227c5..72d2653 100644
 --- a/fearless_simd/src/generated/simd_trait.rs
 +++ b/fearless_simd/src/generated/simd_trait.rs
 @@ -62,6 +62,38 @@ pub trait Simd:
@@ -1403,260 +1266,50 @@ index 2b227c5..97e586d 100644
      #[doc = r" A native-width SIMD vector of [`f32`]s."]
      type f32s: SimdFloat<
              Self,
-@@ -312,6 +344,184 @@ pub trait Simd:
+@@ -312,6 +344,26 @@ pub trait Simd:
              indices,
          ))
      }
 +    #[inline(always)]
-+    fn partition_f32x4(self, values: f32x4<Self>, mask: mask32x4<Self>) -> (f32x4<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_i8x16(self, values: i8x16<Self>, mask: mask8x16<Self>) -> (i8x16<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_u8x16(self, values: u8x16<Self>, mask: mask8x16<Self>) -> (u8x16<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_i16x8(self, values: i16x8<Self>, mask: mask16x8<Self>) -> (i16x8<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_u16x8(self, values: u16x8<Self>, mask: mask16x8<Self>) -> (u16x8<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
 +    fn partition_i32x4(self, values: i32x4<Self>, mask: mask32x4<Self>) -> (i32x4<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_u32x4(self, values: u32x4<Self>, mask: mask32x4<Self>) -> (u32x4<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_f64x2(self, values: f64x2<Self>, mask: mask64x2<Self>) -> (f64x2<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_i64x2(self, values: i64x2<Self>, mask: mask64x2<Self>) -> (i64x2<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_u64x2(self, values: u64x2<Self>, mask: mask64x2<Self>) -> (u64x2<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_f32x8(self, values: f32x8<Self>, mask: mask32x8<Self>) -> (f32x8<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_i8x32(self, values: i8x32<Self>, mask: mask8x32<Self>) -> (i8x32<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_u8x32(self, values: u8x32<Self>, mask: mask8x32<Self>) -> (u8x32<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_i16x16(
-+        self,
-+        values: i16x16<Self>,
-+        mask: mask16x16<Self>,
-+    ) -> (i16x16<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_u16x16(
-+        self,
-+        values: u16x16<Self>,
-+        mask: mask16x16<Self>,
-+    ) -> (u16x16<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
++        crate::support::partition_lanes::<Self, _>(values, mask.to_bitmask())
 +    }
 +    #[inline(always)]
 +    fn partition_i32x8(self, values: i32x8<Self>, mask: mask32x8<Self>) -> (i32x8<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
++        crate::support::partition_lanes::<Self, _>(values, mask.to_bitmask())
 +    }
 +    #[inline(always)]
 +    fn partition_u32x8(self, values: u32x8<Self>, mask: mask32x8<Self>) -> (u32x8<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_f64x4(self, values: f64x4<Self>, mask: mask64x4<Self>) -> (f64x4<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
++        crate::support::partition_lanes::<Self, _>(values, mask.to_bitmask())
 +    }
 +    #[inline(always)]
 +    fn partition_i64x4(self, values: i64x4<Self>, mask: mask64x4<Self>) -> (i64x4<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
++        crate::support::partition_lanes::<Self, _>(values, mask.to_bitmask())
 +    }
 +    #[inline(always)]
 +    fn partition_u64x4(self, values: u64x4<Self>, mask: mask64x4<Self>) -> (u64x4<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_f32x16(
-+        self,
-+        values: f32x16<Self>,
-+        mask: mask32x16<Self>,
-+    ) -> (f32x16<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_i8x64(self, values: i8x64<Self>, mask: mask8x64<Self>) -> (i8x64<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_u8x64(self, values: u8x64<Self>, mask: mask8x64<Self>) -> (u8x64<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_i16x32(
-+        self,
-+        values: i16x32<Self>,
-+        mask: mask16x32<Self>,
-+    ) -> (i16x32<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_u16x32(
-+        self,
-+        values: u16x32<Self>,
-+        mask: mask16x32<Self>,
-+    ) -> (u16x32<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_i32x16(
-+        self,
-+        values: i32x16<Self>,
-+        mask: mask32x16<Self>,
-+    ) -> (i32x16<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_u32x16(
-+        self,
-+        values: u32x16<Self>,
-+        mask: mask32x16<Self>,
-+    ) -> (u32x16<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_f64x8(self, values: f64x8<Self>, mask: mask64x8<Self>) -> (f64x8<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_i64x8(self, values: i64x8<Self>, mask: mask64x8<Self>) -> (i64x8<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
-+    }
-+    #[inline(always)]
-+    fn partition_u64x8(self, values: u64x8<Self>, mask: mask64x8<Self>) -> (u64x8<Self>, usize) {
-+        let (lanes, count) = crate::support::partition_lanes(*values, mask.to_bitmask());
-+        (lanes.simd_into(self), count)
++        crate::support::partition_lanes::<Self, _>(values, mask.to_bitmask())
 +    }
      #[doc = "Compact the elements selected by `mask` into consecutive low lanes, preserving their order.\n\nLanes above the number of selected elements are zero (positive zero for floats).\n\nElements are moved without changing their bits, including floating-point NaN payloads and signed zeros.\n\nThis is equivalent to [`SimdBase::compress_merge`] with a zeroed merge vector."]
      #[inline(always)]
      fn compress_f32x4(self, values: f32x4<Self>, mask: mask32x4<Self>) -> f32x4<Self> {
-@@ -13856,6 +14066,8 @@ pub trait SimdBase<S: Simd>:
+@@ -13856,6 +13908,11 @@ pub trait SimdBase<S: Simd>:
          rhs: impl SimdInto<Self, S>,
          indices: impl SimdInto<Self::Bytes, S>,
      ) -> Self;
 +    #[doc = "Move the lanes selected by `mask` to the front, returning the reordered vector and the number selected. Both groups retain their input order across the whole vector. Lane bits are unchanged, including NaN payloads and signed zeros."]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize);
++    #[inline(always)]
++    fn partition(self, mask: Self::Mask) -> (Self, usize) {
++        crate::support::partition_lanes::<S, _>(self, mask.to_bitmask())
++    }
      #[doc = "Compact the elements selected by `mask` into consecutive low lanes, preserving their order.\n\nLanes above the number of selected elements are zero (positive zero for floats).\n\nElements are moved without changing their bits, including floating-point NaN payloads and signed zeros.\n\nThis is equivalent to [`SimdBase::compress_merge`] with a zeroed merge vector."]
      fn compress(self, mask: Self::Mask) -> Self;
      #[doc = "Compact the elements selected by `mask` into consecutive low lanes, preserving their order.\n\nLanes above the number of selected elements retain the corresponding values from `merge`.\n\nElements are moved without changing their bits, including floating-point NaN payloads and signed zeros.\n\n## Pseudo code\n\n```ignore\nlet mut result = merge;\nlet mut k = 0;\nfor i in 0..LEN {\n    if mask[i] {\n        result[k] = self[i];\n        k += 1;\n    }\n}\nreturn result;\n```"]
 diff --git a/fearless_simd/src/generated/simd_types.rs b/fearless_simd/src/generated/simd_types.rs
-index 2aaf1dd..fbef1d9 100644
+index 2aaf1dd..e51cdee 100644
 --- a/fearless_simd/src/generated/simd_types.rs
 +++ b/fearless_simd/src/generated/simd_types.rs
-@@ -191,6 +191,10 @@ impl<S: Simd> SimdBase<S> for f32x4<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_f32x4(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_f32x4(self, mask)
-     }
-@@ -649,6 +653,10 @@ impl<S: Simd> SimdBase<S> for i8x16<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_i8x16(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_i8x16(self, mask)
-     }
-@@ -1046,6 +1054,10 @@ impl<S: Simd> SimdBase<S> for u8x16<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_u8x16(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_u8x16(self, mask)
-     }
-@@ -1578,6 +1590,10 @@ impl<S: Simd> SimdBase<S> for i16x8<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_i16x8(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_i16x8(self, mask)
-     }
-@@ -1982,6 +1998,10 @@ impl<S: Simd> SimdBase<S> for u16x8<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_u16x8(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_u16x8(self, mask)
-     }
-@@ -2524,6 +2544,10 @@ impl<S: Simd> SimdBase<S> for i32x4<S> {
+@@ -2524,6 +2524,10 @@ impl<S: Simd> SimdBase<S> for i32x4<S> {
          )
      }
      #[inline(always)]
@@ -1667,106 +1320,7 @@ index 2aaf1dd..fbef1d9 100644
      fn compress(self, mask: Self::Mask) -> Self {
          self.simd.compress_i32x4(self, mask)
      }
-@@ -2928,6 +2952,10 @@ impl<S: Simd> SimdBase<S> for u32x4<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_u32x4(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_u32x4(self, mask)
-     }
-@@ -3475,6 +3503,10 @@ impl<S: Simd> SimdBase<S> for f64x2<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_f64x2(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_f64x2(self, mask)
-     }
-@@ -3921,6 +3953,10 @@ impl<S: Simd> SimdBase<S> for i64x2<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_i64x2(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_i64x2(self, mask)
-     }
-@@ -4299,6 +4335,10 @@ impl<S: Simd> SimdBase<S> for u64x2<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_u64x2(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_u64x2(self, mask)
-     }
-@@ -4818,6 +4858,10 @@ impl<S: Simd> SimdBase<S> for f32x8<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_f32x8(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_f32x8(self, mask)
-     }
-@@ -5287,6 +5331,10 @@ impl<S: Simd> SimdBase<S> for i8x32<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_i8x32(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_i8x32(self, mask)
-     }
-@@ -5695,6 +5743,10 @@ impl<S: Simd> SimdBase<S> for u8x32<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_u8x32(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_u8x32(self, mask)
-     }
-@@ -6223,6 +6275,10 @@ impl<S: Simd> SimdBase<S> for i16x16<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_i16x16(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_i16x16(self, mask)
-     }
-@@ -6633,6 +6689,10 @@ impl<S: Simd> SimdBase<S> for u16x16<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_u16x16(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_u16x16(self, mask)
-     }
-@@ -7185,6 +7245,10 @@ impl<S: Simd> SimdBase<S> for i32x8<S> {
+@@ -7185,6 +7189,10 @@ impl<S: Simd> SimdBase<S> for i32x8<S> {
          )
      }
      #[inline(always)]
@@ -1777,7 +1331,7 @@ index 2aaf1dd..fbef1d9 100644
      fn compress(self, mask: Self::Mask) -> Self {
          self.simd.compress_i32x8(self, mask)
      }
-@@ -7596,6 +7660,10 @@ impl<S: Simd> SimdBase<S> for u32x8<S> {
+@@ -7596,6 +7604,10 @@ impl<S: Simd> SimdBase<S> for u32x8<S> {
          )
      }
      #[inline(always)]
@@ -1788,18 +1342,7 @@ index 2aaf1dd..fbef1d9 100644
      fn compress(self, mask: Self::Mask) -> Self {
          self.simd.compress_u32x8(self, mask)
      }
-@@ -8145,6 +8213,10 @@ impl<S: Simd> SimdBase<S> for f64x4<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_f64x4(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_f64x4(self, mask)
-     }
-@@ -8586,6 +8658,10 @@ impl<S: Simd> SimdBase<S> for i64x4<S> {
+@@ -8586,6 +8598,10 @@ impl<S: Simd> SimdBase<S> for i64x4<S> {
          )
      }
      #[inline(always)]
@@ -1810,7 +1353,7 @@ index 2aaf1dd..fbef1d9 100644
      fn compress(self, mask: Self::Mask) -> Self {
          self.simd.compress_i64x4(self, mask)
      }
-@@ -8959,6 +9035,10 @@ impl<S: Simd> SimdBase<S> for u64x4<S> {
+@@ -8959,6 +8975,10 @@ impl<S: Simd> SimdBase<S> for u64x4<S> {
          )
      }
      #[inline(always)]
@@ -1821,118 +1364,35 @@ index 2aaf1dd..fbef1d9 100644
      fn compress(self, mask: Self::Mask) -> Self {
          self.simd.compress_u64x4(self, mask)
      }
-@@ -9489,6 +9569,10 @@ impl<S: Simd> SimdBase<S> for f32x16<S> {
-         )
+diff --git a/fearless_simd/src/generated/wasm.rs b/fearless_simd/src/generated/wasm.rs
+index 546da5b..45e5289 100644
+--- a/fearless_simd/src/generated/wasm.rs
++++ b/fearless_simd/src/generated/wasm.rs
+@@ -1049,21 +1049,7 @@ impl Simd for WasmSimd128 {
      }
      #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_f32x16(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_f32x16(self, mask)
-     }
-@@ -9985,6 +10069,10 @@ impl<S: Simd> SimdBase<S> for i8x64<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_i8x64(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_i8x64(self, mask)
-     }
-@@ -10419,6 +10507,10 @@ impl<S: Simd> SimdBase<S> for u8x64<S> {
-         )
+     fn compress_u8x16(self, values: u8x16<Self>, mask: mask8x16<Self>) -> u8x16<Self> {
+-        let mask_bits = self.to_bitmask_mask8x16(mask);
+-        let mut control = [u8::MAX; 16];
+-        let mut output_lane = 0;
+-        for block in 0..16 / 8 {
+-            let block_mask = ((mask_bits >> (block * 8)) & 0xff) as usize;
+-            let packed = crate::support::COMPRESS_8_CONTROLS[block_mask];
+-            let base = (block * 8) as u64 * 0x0101_0101_0101_0101;
+-            let adjusted = packed | base;
+-            let adjusted = adjusted.to_le_bytes();
+-            let write_len = core::cmp::min(8, 16 - output_lane);
+-            control[output_lane..output_lane + write_len].copy_from_slice(&adjusted[..write_len]);
+-            output_lane += block_mask.count_ones() as usize;
+-        }
+-        let control = u8x16::simd_from(self, control);
+-        self.swizzle_dyn_precise_u8x16(values, control)
++        crate::support::compress_bytes(self, values, mask)
      }
      #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_u8x64(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_u8x64(self, mask)
-     }
-@@ -10950,6 +11042,10 @@ impl<S: Simd> SimdBase<S> for i16x32<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_i16x32(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_i16x32(self, mask)
-     }
-@@ -11370,6 +11466,10 @@ impl<S: Simd> SimdBase<S> for u16x32<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_u16x32(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_u16x32(self, mask)
-     }
-@@ -11917,6 +12017,10 @@ impl<S: Simd> SimdBase<S> for i32x16<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_i32x16(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_i32x16(self, mask)
-     }
-@@ -12333,6 +12437,10 @@ impl<S: Simd> SimdBase<S> for u32x16<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_u32x16(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_u32x16(self, mask)
-     }
-@@ -12891,6 +12999,10 @@ impl<S: Simd> SimdBase<S> for f64x8<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_f64x8(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_f64x8(self, mask)
-     }
-@@ -13338,6 +13450,10 @@ impl<S: Simd> SimdBase<S> for i64x8<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_i64x8(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_i64x8(self, mask)
-     }
-@@ -13717,6 +13833,10 @@ impl<S: Simd> SimdBase<S> for u64x8<S> {
-         )
-     }
-     #[inline(always)]
-+    fn partition(self, mask: Self::Mask) -> (Self, usize) {
-+        self.simd.partition_u64x8(self, mask)
-+    }
-+    #[inline(always)]
-     fn compress(self, mask: Self::Mask) -> Self {
-         self.simd.compress_u64x8(self, mask)
-     }
+     fn compress_merge_u8x16(
 diff --git a/fearless_simd/src/lib.rs b/fearless_simd/src/lib.rs
-index 27835a8..509f5fd 100644
+index 27835a8..2ea8dd7 100644
 --- a/fearless_simd/src/lib.rs
 +++ b/fearless_simd/src/lib.rs
 @@ -240,6 +240,8 @@ mod math;
@@ -1941,10 +1401,10 @@ index 27835a8..509f5fd 100644
  mod transmute;
 +#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 +mod wide_partition;
- 
+
  pub use generated::*;
  pub use traits::*;
-@@ -943,3 +945,104 @@ mod tests {
+@@ -943,3 +945,98 @@ mod tests {
          );
      }
  }
@@ -1995,12 +1455,6 @@ index 27835a8..509f5fd 100644
 +mod neon_dotprod;
 +#[cfg(target_arch = "aarch64")]
 +pub use neon_dotprod::NeonDotProd;
-+
-+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-+mod wasm_dot;
-+
-+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-+mod wasm_pack;
 +
 +#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 +mod avx512_scalef;
@@ -2240,32 +1694,32 @@ index 0000000..3e7fb67
 +    }
 +}
 diff --git a/fearless_simd/src/support.rs b/fearless_simd/src/support.rs
-index 534313d..cfda17d 100644
+index 534313d..e4dbd97 100644
 --- a/fearless_simd/src/support.rs
 +++ b/fearless_simd/src/support.rs
 @@ -121,6 +121,66 @@ pub(crate) mod compact_128 {
      pub(crate) static EXPAND_64: [Aligned128<[u8; 16]>; 4] = controls(8, true);
  }
- 
+
 +/// Reference permutation for vector shapes without a specialized implementation.
 +#[inline(always)]
-+pub(crate) fn partition_lanes<T: Copy, const N: usize>(
-+    values: [T; N],
++pub(crate) fn partition_lanes<S: crate::Simd, V: crate::SimdBase<S>>(
++    values: V,
 +    bits: u64,
-+) -> ([T; N], usize) {
++) -> (V, usize) {
 +    let count = bits.count_ones() as usize;
 +    let (mut yes, mut no) = (0, count);
-+    let mut lanes = values;
-+    for (i, value) in values.into_iter().enumerate() {
++    let mut packed = values;
++    for (i, &lane) in values.as_slice().iter().enumerate() {
 +        let dst = if bits & (1 << i) != 0 {
 +            &mut yes
 +        } else {
 +            &mut no
 +        };
-+        lanes[*dst] = value;
++        packed[*dst] = lane;
 +        *dst += 1;
 +    }
-+    (lanes, count)
++    (packed, count)
 +}
 +
 +#[cfg(target_arch = "aarch64")]
@@ -2353,67 +1807,40 @@ index 534313d..cfda17d 100644
                  }
                  lane += 1;
              }
-diff --git a/fearless_simd/src/wasm_dot.rs b/fearless_simd/src/wasm_dot.rs
-new file mode 100644
-index 0000000..e058668
---- /dev/null
-+++ b/fearless_simd/src/wasm_dot.rs
-@@ -0,0 +1,27 @@
-+// SPDX-License-Identifier: Apache-2.0 OR MIT
-+
-+use core::arch::wasm32::{
-+    u16x8_extmul_high_u8x16, u16x8_extmul_low_u8x16, u32x4_add, u32x4_extadd_pairwise_u16x8,
-+};
-+
-+use crate::{SimdInto, WasmSimd128, u8x16, u32x4};
-+
-+impl WasmSimd128 {
-+    /// Add the 16 unsigned byte products to four wrapping accumulators.
-+    ///
-+    /// Lane `i` receives products at indices `2*i`, `2*i+1`, `2*i+8`
-+    /// and `2*i+9`. Reducing the lanes yields the full dot product.
-+    #[inline(always)]
-+    pub fn accumulate_byte_products(
-+        self,
-+        acc: u32x4<Self>,
-+        a: u8x16<Self>,
-+        b: u8x16<Self>,
-+    ) -> u32x4<Self> {
-+        let a = a.into();
-+        let b = b.into();
-+        let lo = u32x4_extadd_pairwise_u16x8(u16x8_extmul_low_u8x16(a, b));
-+        let hi = u32x4_extadd_pairwise_u16x8(u16x8_extmul_high_u8x16(a, b));
-+        u32x4_add(acc.into(), u32x4_add(lo, hi)).simd_into(self)
-+    }
+@@ -387,8 +457,32 @@ pub(crate) static EXPAND_8_CONTROLS: [u64; 256] = compact_control_table(true);
+ )]
+ pub(crate) static COMPACT_8_COUNTS: [u8; 256] = compact_count_table();
+
++// Two register shuffles avoid building a variable-length index array.
++#[cfg(any(
++    target_arch = "aarch64",
++    all(target_arch = "wasm32", target_feature = "simd128")
++))]
++#[inline(always)]
++pub(crate) fn compress_bytes<S: crate::Simd>(
++    s: S,
++    values: crate::u8x16<S>,
++    mask: crate::mask8x16<S>,
++) -> crate::u8x16<S> {
++    use crate::{SimdFrom, u8x16};
++    let [lo, hi] = (s.to_bitmask_mask8x16(mask) as u16).to_le_bytes();
++    let first = COMPRESS_8_CONTROLS[usize::from(lo)];
++    let second = COMPRESS_8_CONTROLS[usize::from(hi)] | 0x0808_0808_0808_0808;
++    let indices = (u128::from(first) | (u128::from(second) << 64)).to_le_bytes();
++    let halves = s.swizzle_dyn_precise_u8x16(values, u8x16::simd_from(s, indices));
++    let splice = COMPACT_8_SPLICE_CONTROLS[lo.count_ones() as usize].to_le_bytes();
++    s.swizzle_dyn_precise_u8x16(halves, u8x16::simd_from(s, splice))
 +}
-diff --git a/fearless_simd/src/wasm_pack.rs b/fearless_simd/src/wasm_pack.rs
-new file mode 100644
-index 0000000..cf46356
---- /dev/null
-+++ b/fearless_simd/src/wasm_pack.rs
-@@ -0,0 +1,22 @@
-+// SPDX-License-Identifier: Apache-2.0 OR MIT
 +
-+use core::arch::wasm32::i8x16_shuffle;
-+
-+use crate::{SimdInto, WasmSimd128, u8x16, u32x4};
-+
-+impl WasmSimd128 {
-+    /// Concatenate the low byte of each u32 lane, preserving row and lane order.
-+    #[inline(always)]
-+    pub fn pack_low_bytes(self, [a, b, c, d]: [u32x4<Self>; 4]) -> u8x16<Self> {
-+        let ab = i8x16_shuffle::<0, 4, 8, 12, 16, 20, 24, 28, 0, 0, 0, 0, 0, 0, 0, 0>(
-+            a.into(),
-+            b.into(),
-+        );
-+        let cd = i8x16_shuffle::<0, 4, 8, 12, 16, 20, 24, 28, 0, 0, 0, 0, 0, 0, 0, 0>(
-+            c.into(),
-+            d.into(),
-+        );
-+        i8x16_shuffle::<0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23>(ab, cd)
-+            .simd_into(self)
-+    }
-+}
+ /// Shuffle controls that splice two independently compacted eight-byte halves.
+-#[allow(dead_code, reason = "Used only by x86 byte compression")]
++#[allow(
++    dead_code,
++    reason = "Used only by SIMD backends with byte-table shuffles"
++)]
+ pub(crate) static COMPACT_8_SPLICE_CONTROLS: [u128; 9] = compact_splice_control_table();
+
+ /// Shuffle controls that append a compacted 16-byte high lane after a compacted low lane.
 diff --git a/fearless_simd/src/wide_partition.rs b/fearless_simd/src/wide_partition.rs
 new file mode 100644
 index 0000000..10a21c5

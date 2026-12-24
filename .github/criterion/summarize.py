@@ -20,8 +20,8 @@ BIT_PACK_CASE = re.compile(
 SORT_CASE = re.compile(
     r"Original-(?P<isa>[^/]+)/(?P<engine>Fairway|Highway)/(?P<key>sort/(?P<kind>direct|parallel|base|partition)/.+)$"
 )
-MATH_EXP_CASE = re.compile(
-    r"(?P<key>(?P<kind>math-exp-simd)/(?P<isa>[^/]+)/.+)/(?P<engine>Fairway|Highway)$"
+MATH_CASE = re.compile(
+    r"(?P<key>(?P<kind>math-(?:exp|log)-simd)/(?P<isa>[^/]+)/.+)/(?P<engine>Fairway|Highway)$"
 )
 SUITES = {
     "Algo": (CASE, EXPECTED_PAIRS),
@@ -30,7 +30,8 @@ SUITES = {
     "Sort": (SORT_CASE, {"direct": 3}),
     "LargeSort": (SORT_CASE, {"parallel": 1}),
     "SortMicro": (SORT_CASE, {"base": 1, "partition": 2}),
-    "MathExp": (MATH_EXP_CASE, {"math-exp-simd": 4}),
+    "MathLog": (MATH_CASE, {"math-log-simd": 8}),
+    "MathExp": (MATH_CASE, {"math-exp-simd": 4}),
 }
 HEADER = (
     "criterion_id",
@@ -64,7 +65,7 @@ def measurements(root, pattern=CASE):
 
 def summarize(root, platform, suite="Algo"):
     pattern, expected_pairs = SUITES[suite]
-    unit, scale = ("ns", 1) if suite == "MathExp" else ("ms", 1e6)
+    unit, scale = ("ns", 1) if suite.startswith("Math") else ("ms", 1e6)
     print(f"## Original {suite} Criterion · {platform}")
     print("Fairway and Highway are paired on the same runner and in the same run. "
           "Negative deltas mean Fairway is faster; these are not cross-runner thresholds.")

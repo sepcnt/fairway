@@ -17,13 +17,10 @@ macro_rules! log_packets {
                 1 => core::$t::consts::LOG2_E,
                 _ => core::$t::consts::LOG10_E,
             };
-            let native_width = if P.len() == 4 {
-                matches!(V::LEN, 4 | 8)
-            } else {
-                !FAST && V::LEN == 8
-            };
-            if cfg!(any(target_arch = "x86", target_arch = "x86_64"))
-                && SUBNORMALS && native_width
+            // Include 128-bit NEON and Wasm packets in the normal-input path.
+            let bytes = V::LEN * core::mem::size_of::<$t>();
+            if SUBNORMALS && (bytes == 16 || (P.len() == 4 && bytes == 32)
+                || (!FAST && P.len() != 4 && bytes == 64))
             {
                 use fearless_simd::prelude::*;
                 // A full positive-normal packet needs neither subnormal
@@ -146,8 +143,7 @@ macro_rules! log_packets {
             } else {
                 accurate_log_packet::<S, V, false>(y)
             };
-            if cfg!(any(target_arch = "x86", target_arch = "x86_64"))
-                && FAST && P.len() == 4 && matches!(V::LEN, 4 | 8)
+            if FAST && (V::LEN * core::mem::size_of::<$t>() == 16 || (P.len() == 4 && V::LEN == 8))
                 && regular_log1p_packet::<S, V>(y)
             {
                 return log * (x / (y - 1.0));

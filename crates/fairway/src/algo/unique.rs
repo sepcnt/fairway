@@ -30,7 +30,7 @@ pub fn all_unique<T: UniqueElement>(input: &[T]) -> bool {
 }
 
 macro_rules! integers {
-    ($($ty:ty => $vector:ident $(, avx2 = $shift2:literal)? $(, avx512 = $shift512:tt)? $(, neon = $neon:ident)?);+ $(;)?) => {$(
+    ($($ty:ty => $vector:ident $(, avx2 = $shift2:literal)? $(, avx512 = $shift512:tt)? $(, portable = $portable:ident)?);+ $(;)?) => {$(
         impl UniqueElement for $ty {}
         impl sealed::UniqueElement for $ty {
             #[inline]
@@ -39,8 +39,7 @@ macro_rules! integers {
                     s,
                     avx512 => integers!(@target Avx512, s, input, $ty, $vector $(, $shift512)?),
                     avx2 => integers!(@target Avx2, s, input, $ty, $vector $(, $shift2)?),
-                    neon => integers!(@neon s, input, $ty, $vector $(, $neon)?),
-                    wasm => integers!(@general s, input, $ty, $vector),
+                    portable => integers!(@portable s, input, $ty, $vector $(, $portable)?),
                     scalar => unique_tail(input, 1, 1),
                 )
             }
@@ -83,32 +82,32 @@ macro_rules! integers {
     (@target $target:ident, $s:ident, $input:ident, $ty:ty, $vector:ident, $shift:literal) => {
         $s.vectorize(|| unique_shifted::<_, <fearless_simd::$target as Simd>::$vector, $shift>($s, $input))
     };
-    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident) => {
+    (@portable $s:ident, $input:ident, $ty:ty, $vector:ident) => {
         integers!(@general $s, $input, $ty, $vector)
     };
-    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, bytes) => {
-        $s.vectorize(|| unique_neon_bytes($s, bytemuck::cast_slice_mut($input)))
+    (@portable $s:ident, $input:ident, $ty:ty, $vector:ident, bytes) => {
+        $s.vectorize(|| unique_128_bytes($s, bytemuck::cast_slice_mut($input)))
     };
-    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, halfwords) => {
-        $s.vectorize(|| unique_neon_halfwords::<<fearless_simd::Neon as Simd>::$vector>($s, $input))
+    (@portable $s:ident, $input:ident, $ty:ty, $vector:ident, halfwords) => {
+        $s.vectorize(|| unique_128_runs::<_, fearless_simd::u16x8<_>, fearless_simd::u16x32<_>, 32, 7>($s, bytemuck::cast_slice_mut($input)))
     };
-    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, words) => {
-        $s.vectorize(|| unique_neon_words($s, bytemuck::cast_slice_mut($input)))
+    (@portable $s:ident, $input:ident, $ty:ty, $vector:ident, words) => {
+        $s.vectorize(|| unique_128_runs::<_, fearless_simd::u32x4<_>, fearless_simd::u32x16<_>, 16, 3>($s, bytemuck::cast_slice_mut($input)))
     };
-    (@neon $s:ident, $input:ident, $ty:ty, $vector:ident, qwords) => {
-        $s.vectorize(|| unique_neon_qwords($s, bytemuck::cast_slice_mut($input)))
+    (@portable $s:ident, $input:ident, $ty:ty, $vector:ident, qwords) => {
+        $s.vectorize(|| unique_128_runs::<_, fearless_simd::u64x2<_>, fearless_simd::u64x8<_>, 8, 1>($s, bytemuck::cast_slice_mut($input)))
     };
 }
 
 integers! {
-    i8 => i8s, avx2 = 31, avx512 = 63, neon = bytes;
-    u8 => u8s, avx2 = 31, avx512 = 63, neon = bytes;
-    i16 => i16s, avx512 = 31, neon = halfwords;
-    u16 => u16s, avx512 = 31, neon = halfwords;
-    i32 => i32s, avx2 = 7, neon = words;
-    u32 => u32s, avx2 = 7, neon = words;
-    i64 => i64s, avx2 = 3, avx512 = qwords, neon = qwords;
-    u64 => u64s, avx2 = 3, avx512 = qwords, neon = qwords;
+    i8 => i8s, avx2 = 31, avx512 = 63, portable = bytes;
+    u8 => u8s, avx2 = 31, avx512 = 63, portable = bytes;
+    i16 => i16s, avx512 = 31, portable = halfwords;
+    u16 => u16s, avx512 = 31, portable = halfwords;
+    i32 => i32s, avx2 = 7, portable = words;
+    u32 => u32s, avx2 = 7, portable = words;
+    i64 => i64s, avx2 = 3, avx512 = qwords, portable = qwords;
+    u64 => u64s, avx2 = 3, avx512 = qwords, portable = qwords;
 }
 
 #[inline(always)]
@@ -242,7 +241,6 @@ where
     unique_shifted_from::<S, V, SHIFT>(s, input, 1, 1, previous)
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn unique_shifted_from<S, V, const SHIFT: usize>(
     s: S,
@@ -340,9 +338,12 @@ fn unique_avx512_qwords(s: fearless_simd::Avx512, input: &mut [u64]) -> usize {
     unique_shifted_from::<_, u64x8<_>, { LANES - 1 }>(s, input, read, written, previous)
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline(always)]
-fn unique_neon_bytes(s: fearless_simd::Neon, input: &mut [u8]) -> usize {
+fn unique_128_bytes<S: Simd>(s: S, input: &mut [u8]) -> usize {
     use fearless_simd::u8x16;
 
     const LANES: usize = 16;
@@ -396,155 +397,35 @@ fn unique_neon_bytes(s: fearless_simd::Neon, input: &mut [u8]) -> usize {
         }
         tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
     }
-    while let Some(packet) = input[read..].first_chunk::<LANES>() {
-        let row = u8x16::from_slice(s, packet);
-        written += store_row::<_, u8x16<_>>(
-            (row, heads(row, previous)),
-            &mut input[written..written + LANES],
-        );
-        previous = row;
-        read += LANES;
-    }
-    finish_tail(input, read, written, previous[LANES - 1])
+    unique_shifted_from::<_, u8x16<_>, { LANES - 1 }>(s, input, read, written, previous)
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline(always)]
-fn unique_neon_halfwords<V>(s: fearless_simd::Neon, input: &mut [V::Element]) -> usize
+fn unique_128_runs<S: Simd, V, W, const BLOCK: usize, const SHIFT: usize>(
+    s: S,
+    input: &mut [V::Element],
+) -> usize
 where
-    V: SimdBase<fearless_simd::Neon>,
+    V: SimdBase<S>,
     V::Element: Eq,
+    W: SimdBase<S, Element = V::Element>,
 {
-    const LANES: usize = 8;
-    let (mut read, mut written) = (1, 1);
-    let first = input[0];
-    let anchor = V::splat(s, first);
-    let mut previous = anchor;
-    // A run of the first value needs no writes. Find the next distinct
-    // value before choosing whether the prefix admits an alternating output.
-    let second = loop {
-        if input.len() - read < LANES {
-            return finish_tail(input, read, written, first);
-        }
-        let row = V::from_slice(s, &input[read..read + LANES]);
-        let different = row.simd_ne(anchor).to_bitmask();
-        if different != 0 {
-            break row[different.trailing_zeros() as usize];
-        }
-        read += LANES;
-    };
-
-    // For any prefix containing only those two values, counting transitions
-    // is enough: the surviving runs alternate, even when run lengths vary.
-    let other = V::splat(s, second);
-    while input.len() - read >= LANES {
-        let row = V::from_slice(s, &input[read..read + LANES]);
-        if !(row.simd_eq(anchor) | row.simd_eq(other)).all_true() {
-            break;
-        }
-        let heads = row.simd_ne(previous.slide::<{ LANES - 1 }>(row));
-        written += heads.to_bitmask().count_ones() as usize;
-        previous = row;
-        read += LANES;
-    }
-    if written != read && written != 1 {
-        let (rows, tail) = input[..written].as_chunks_mut::<LANES>();
-        let pattern = V::from_fn(s, |lane| if lane % 2 == 0 { first } else { second });
-        for row in rows {
-            pattern.store_slice(row);
-        }
-        tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
-    }
-
-    // After a third value, avoid branching on the per-packet run mask.
-    while input.len() - read >= LANES {
-        let row = V::from_slice(s, &input[read..read + LANES]);
-        let heads = row.simd_ne(previous.slide::<{ LANES - 1 }>(row));
-        written += store_row::<_, V>((row, heads), &mut input[written..written + LANES]);
-        previous = row;
-        read += LANES;
-    }
-    finish_tail(input, read, written, previous[LANES - 1])
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline(always)]
-fn unique_neon_words(s: fearless_simd::Neon, input: &mut [u32]) -> usize {
-    use fearless_simd::{u32x4, u32x16};
-
-    const SCAN: usize = 16;
-    const PACKET: usize = 4;
-    if input.len() <= SCAN {
-        return unique_vectors::<_, u32x4<_>>(s, input);
-    }
-
-    let first = input[0];
-    let anchor = u32x16::splat(s, first);
-    let (mut read, mut written) = (1, 1);
-    let second = loop {
-        if input.len() - read < SCAN {
-            return finish_tail(input, read, written, first);
-        }
-        let row = u32x16::from_slice(s, &input[read..read + SCAN]);
-        let different = row.simd_ne(anchor).to_bitmask();
-        if different != 0 {
-            break row[different.trailing_zeros() as usize];
-        }
-        read += SCAN;
-    };
-
-    // Count transitions across four NEON registers at once. Until the
-    // first third key, no per-packet permutation or overlapping store is needed.
-    let other = u32x16::splat(s, second);
-    while input.len() - read >= SCAN {
-        let row = u32x16::from_slice(s, &input[read..read + SCAN]);
-        if !(row.simd_eq(anchor) | row.simd_eq(other)).all_true() {
-            break;
-        }
-        let before = u32x16::from_slice(s, &input[read - 1..read - 1 + SCAN]);
-        written += row.simd_ne(before).to_bitmask().count_ones() as usize;
-        read += SCAN;
-    }
-    if written != read && written != 1 {
-        let (rows, tail) = input[..written].as_chunks_mut::<SCAN>();
-        let pattern = u32x16::from_fn(s, |i| if i % 2 == 0 { first } else { second });
-        for row in rows {
-            pattern.store_slice(row);
-        }
-        tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
-    }
-
-    // Use single-register native compaction for the unrestricted suffix.
-    let mut previous = u32x4::splat(s, input[read - 1]);
-    while input.len() - read >= PACKET {
-        let row = u32x4::from_slice(s, &input[read..read + PACKET]);
-        let heads = row.simd_ne(previous.slide::<{ PACKET - 1 }>(row));
-        written += store_row::<_, u32x4<_>>((row, heads), &mut input[written..written + PACKET]);
-        previous = row;
-        read += PACKET;
-    }
-    finish_tail(input, read, written, previous[PACKET - 1])
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline(always)]
-fn unique_neon_qwords(s: fearless_simd::Neon, input: &mut [u64]) -> usize {
-    use fearless_simd::{u64x2, u64x8};
-
-    const BLOCK: usize = 8;
-    const PACKET: usize = 2;
     if input.len() <= BLOCK {
-        return unique_vectors::<_, u64x2<_>>(s, input);
+        return unique_vectors::<_, V>(s, input);
     }
 
     let first = input[0];
-    let anchor = u64x8::splat(s, first);
+    let anchor = W::splat(s, first);
     let (mut read, mut written) = (1, 1);
     let second = loop {
         let Some(block) = input[read..].first_chunk::<BLOCK>() else {
             return finish_tail(input, read, written, first);
         };
-        let row = u64x8::from_slice(s, block);
+        let row = W::from_slice(s, block);
         let different = row.simd_ne(anchor).to_bitmask();
         if different != 0 {
             break row[different.trailing_zeros() as usize];
@@ -552,11 +433,10 @@ fn unique_neon_qwords(s: fearless_simd::Neon, input: &mut [u64]) -> usize {
         read += BLOCK;
     };
 
-    let other = u64x8::splat(s, second);
+    let other = W::splat(s, second);
     let mut last_first = 1u32;
-    let live_lanes = (1u32 << BLOCK) - 1;
     while let Some(block) = input[read..].first_chunk::<BLOCK>() {
-        let row = u64x8::from_slice(s, block);
+        let row = W::from_slice(s, block);
         let is_first = row.simd_eq(anchor);
         if !(is_first | row.simd_eq(other)).all_true() {
             break;
@@ -564,29 +444,22 @@ fn unique_neon_qwords(s: fearless_simd::Neon, input: &mut [u64]) -> usize {
         // A membership transition is a run head in a two-key block.
         // Keep the boundary bit for the next block or the unrestricted tail.
         let bits = is_first.to_bitmask() as u32;
-        let heads = (bits ^ ((bits << 1) | last_first)) & live_lanes;
+        let heads = (bits ^ ((bits << 1) | last_first)) & (u32::MAX >> (32 - BLOCK));
         written += heads.count_ones() as usize;
         last_first = bits >> (BLOCK - 1);
         read += BLOCK;
     }
     if written != read && written != 1 {
         let (rows, tail) = input[..written].as_chunks_mut::<BLOCK>();
-        let pattern = u64x8::from_fn(s, |i| if i % 2 == 0 { first } else { second });
+        let pattern = W::from_fn(s, |i| if i % 2 == 0 { first } else { second });
         for row in rows {
             pattern.store_slice(row);
         }
         tail.copy_from_slice(&pattern.as_slice()[..tail.len()]);
     }
 
-    let mut previous = u64x2::splat(s, if last_first != 0 { first } else { second });
-    while let Some(packet) = input[read..].first_chunk::<PACKET>() {
-        let row = u64x2::from_slice(s, packet);
-        let heads = row.simd_ne(previous.slide::<{ PACKET - 1 }>(row));
-        written += store_row::<_, u64x2<_>>((row, heads), &mut input[written..written + PACKET]);
-        previous = row;
-        read += PACKET;
-    }
-    finish_tail(input, read, written, previous[PACKET - 1])
+    let previous = V::splat(s, if last_first != 0 { first } else { second });
+    unique_shifted_from::<_, V, SHIFT>(s, input, read, written, previous)
 }
 
 #[inline(always)]

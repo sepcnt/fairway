@@ -141,52 +141,29 @@ fn rank_and_probe<K: TreeKey, V: TreeValue, S: Simd, const LOCATE: bool>(
     }
     match leaf.allocation_mode() {
         Mode::Offset8 => typed!(Offset8, u8, S::u8s),
-        Mode::Offset16 => {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            if !LOCATE
-                && let fearless_simd::Level::Avx512(token) = s.level()
-                && Mode::Offset16.capacity::<K, V>() == 48
-            {
-                if offset >= u16::MAX as u64 {
-                    return (leaf.len(), false);
-                }
-                let slot =
-                    rank_exact_48_halfwords(token, leaf.search_payload::<u16>(), offset as u16);
-                return (slot, false);
+        Mode::Offset16 if Mode::Offset16.capacity::<K, V>() == 48 => {
+            if offset >= u16::MAX as u64 {
+                return (leaf.len(), false);
             }
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            if LOCATE
-                && let fearless_simd::Level::Avx512(token) = s.level()
-                && Mode::Offset16.capacity::<K, V>() == 48
-            {
-                if offset >= u16::MAX as u64 {
-                    return (leaf.len(), false);
+            let payload = leaf.search_payload::<u16>();
+            let threshold = offset as u16;
+            let slot = match s.level() {
+                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                fearless_simd::Level::Avx512(token) => {
+                    if LOCATE {
+                        rank_aligned_48_halfwords(token, leaf, threshold)
+                    } else {
+                        rank_exact_48_halfwords(token, payload, threshold)
+                    }
                 }
-                let threshold = offset as u16;
-                let slot = rank_aligned_48_halfwords(token, leaf, threshold);
-                let payload = leaf.search_payload::<u16>();
-                return (
-                    slot,
-                    LOCATE && slot < leaf.len() && payload[slot] == threshold + 1,
-                );
-            }
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            if matches!(s.level(), fearless_simd::Level::Avx2(_))
-                && Mode::Offset16.capacity::<K, V>() == 48
-            {
-                if offset >= u16::MAX as u64 {
-                    return (leaf.len(), false);
-                }
-                let payload = leaf.search_payload::<u16>();
-                let threshold = offset as u16;
-                let slot = rank_48_halfwords(s, payload, threshold);
-                return (
-                    slot,
-                    LOCATE && slot < leaf.len() && payload[slot] == threshold + 1,
-                );
-            }
-            typed!(Offset16, u16, S::u16s)
+                _ => rank_48_halfwords(s, payload, threshold),
+            };
+            (
+                slot,
+                LOCATE && slot < leaf.len() && payload[slot] == threshold + 1,
+            )
         }
+        Mode::Offset16 => typed!(Offset16, u16, S::u16s),
         Mode::Offset32 | Mode::Raw32 => typed!(Offset32, u32, S::u32s),
         Mode::Raw64 => typed!(Raw64, u64, S::u64s),
     }
@@ -243,21 +220,18 @@ fn rank_aligned_48_halfwords(s: fearless_simd::Avx512, leaf: &Leaf, offset: u16)
     )
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn rank_48_halfwords<S: Simd>(s: S, payload: &[u16], offset: u16) -> usize {
+    // Each lane counts at most six matches on 128-bit SIMD. The sum
+    // fits in a byte, so reducing the byte view is exact on either endian.
+    if !48usize.is_multiple_of(S::u16s::LEN) {
+        return rank_padded::<_, S::u16s>(s, payload, 48, offset);
+    }
     let threshold = S::u16s::splat(s, offset);
-    let [a, b, c]: &[[u16; 16]; 3] = payload
-        .first_chunk::<48>()
-        .expect("48 packed halfwords")
-        .as_chunks::<16>()
-        .0
-        .try_into()
-        .expect("three halfword rows");
-    let matches = |row: &[u16; 16]| S::u16s::from_slice(s, row).simd_le(threshold).to_vector();
-    // The AVX2 callers are already in a feature scope. Each positive
-    // halfword has a zero high byte and the total is at most 48.
-    let counts = S::i16s::splat(s, 0) - (matches(a) + matches(b) + matches(c));
+    let mut counts = S::i16s::splat(s, 0);
+    for row in payload[..48].chunks_exact(S::u16s::LEN) {
+        counts -= S::u16s::from_slice(s, row).simd_le(threshold).to_vector();
+    }
     counts.bitcast::<S::u8s>().reduce_sum() as usize
 }
 

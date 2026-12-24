@@ -118,18 +118,12 @@ pub fn u8(a: &[u8], b: &[u8]) -> u32 {
                 s.vectorize(#[inline(always)] || accumulate_u8(s, a, b))
             }
         },
-        wasm => s.vectorize(
-            #[inline(always)]
-            || accumulate_u8x16(s, a, b, #[inline(always)] |acc, x, y| s.accumulate_byte_products(acc, x, y)),
-        ),
+        wasm => s.vectorize(#[inline(always)] || accumulate_u8(s, a, b)),
         scalar => u8_scalar(a, b),
     )
 }
 
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(target_arch = "aarch64")]
 #[inline(always)]
 fn accumulate_u8x16<S: Simd>(
     s: S,
@@ -175,7 +169,6 @@ pub fn u8_scalar(a: &[u8], b: &[u8]) -> u32 {
     })
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
 fn accumulate_u8<S: Simd>(s: S, a: &[u8], b: &[u8]) -> u32 {
     let lanes = S::u8s::LEN;

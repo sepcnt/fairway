@@ -603,12 +603,38 @@ fn copy_match(output: &mut [u8], pos: &mut usize, distance: usize, mut len: usiz
             return Some(());
         }
     }
+    // The match repeats its initial period. Each copied prefix is itself
+    // valid history, so double the available run for overlapping matches.
+    let start = *pos - distance;
     while len != 0 {
-        let start = *pos - distance;
-        let fragment = distance.min(len);
-        output.copy_within(start..start + fragment, *pos);
+        let (history, tail) = output.split_at_mut(*pos);
+        let fragment = (history.len() - start).min(len);
+        tail[..fragment].copy_from_slice(&history[start..start + fragment]);
         len -= fragment;
         *pos += fragment;
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_match;
+
+    #[test]
+    fn overlapping_matches_repeat_the_original_period() {
+        for distance in [1, 2, 3, 7, 15, 16, 17, 31] {
+            for len in [0, 1, 15, 16, 17, 32, 131, 1025] {
+                let mut bytes = vec![0; distance + len];
+                for (i, byte) in bytes[..distance].iter_mut().enumerate() {
+                    *byte = i as u8 + 1;
+                }
+                let mut pos = distance;
+                copy_match(&mut bytes, &mut pos, distance, len).unwrap();
+                assert_eq!(pos, bytes.len());
+                for (i, &byte) in bytes.iter().enumerate() {
+                    assert_eq!(byte, (i % distance) as u8 + 1);
+                }
+            }
+        }
+    }
 }

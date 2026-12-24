@@ -27,16 +27,12 @@ impl Drop for Bench {
 
 type Prepare = unsafe extern "C" fn(i64, *const c_char, bool, bool, *mut Bench) -> bool;
 
-mod support;
+use fairway_bench_algo as support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut c = Criterion::default().configure_from_args();
     let (path, isa) = support::fixture("unrolled_dot")?;
-    let target = match isa.as_str() {
-        "AVX2" => 1 << 9,
-        "AVX3_ZEN4" => 1 << 6,
-        _ => return Err("not an approved baseline target".into()),
-    };
+    let target = support::baseline_target(&isa)?;
     // SAFETY: the fixture remains loaded until all benchmark states are dropped.
     let library = unsafe { Library::new(path)? };
     let prepare: Prepare = unsafe { *library.get(b"fairway_unrolled_dot_prepare")? };

@@ -54,7 +54,7 @@ unsafe extern "C" fn fairway_phase(rows: *const Row, count: usize, decode: bool)
 
 #[path = "support/real_base64.rs"]
 mod real_base64;
-mod support;
+use fairway_bench_algo as support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = std::env::var_os("FAIRWAY_BENCH_BASE64_INPUT") {

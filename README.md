@@ -13,3 +13,15 @@ cargo test --locked
 Fairway uses [local extensions](patches/README.md) to fearless_simd 1.4.0.
 For Highway comparison benchmarks, also run
 `git submodule update --init upstream/highway`.
+
+## SIMD changes
+
+- Keep algorithm code generic over SIMD tokens. Gate only target-specific
+  APIs or instructions, not portable operations. Keep the scalar path.
+- Compare Fairway and Highway on the same runner, input and ISA. Inspect
+  individual workloads as well as the median. Retest outliers with an
+  interleaved baseline; report unresolved slowdowns rather than hiding them
+  in an aggregate.
+- Land a measured improvement with its regression test, or drop the trial.
+  Squash temporary A/B harnesses before merging. When updating fearless_simd,
+  remove extensions that the release can express directly.

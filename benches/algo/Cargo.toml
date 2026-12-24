@@ -9,8 +9,10 @@ bench-force-avx2 = ["internal-force-avx2"]
 internal-force-avx2 = ["fairway/internal-force-avx2"]
 
 [dependencies]
-fairway.workspace = true
 fairytile.workspace = true
+
+[dev-dependencies]
+fairway.workspace = true
 libloading.workspace = true
 criterion.workspace = true
 

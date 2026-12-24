@@ -127,7 +127,7 @@ unsafe extern "C" fn fairway_phase(
     }
 }
 
-mod support;
+use fairway_bench_algo as support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut c = Criterion::default()
@@ -137,10 +137,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .measurement_time(Duration::from_secs(2))
         .configure_from_args();
     let (path, isa) = support::fixture("bit_pack")?;
+    let target = support::highway_target(&isa)?;
     if !matches!(isa.as_str(), "AVX2" | "AVX3_ZEN4" | "NEON") {
         return Err("unsupported BitPack fixture ISA".into());
     }
-    let target = support::highway_target(&isa)?;
     // SAFETY: the provided file must be this workspace's paired fixture.
     let library = unsafe { Library::new(path)? };
     let (new, bytes, run, delete) = unsafe {

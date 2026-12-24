@@ -80,27 +80,16 @@ const CASES: [Case; 4] = [
     ("WeakXMX", 8, xmx_one, xmx_batch::<true>, xmx_batch::<false>),
 ];
 
-mod support;
+use fairway_bench_algo as support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut c = Criterion::default().configure_from_args();
     let (path, isa) = support::fixture("integer_hash")?;
     let fairway = env::var("FAIRWAY_INTEGER_HASH_MODE").unwrap_or_else(|_| "scalar".into());
-    let target = match isa.as_str() {
-        "AVX2" => 1_i64 << 9,
-        "AVX3_ZEN4" => 1_i64 << 6,
-        _ => return Err("unsupported original target".into()),
-    };
-    let matching_simd = match (isa.as_str(), fairytile::dispatch::Tier::best()) {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        ("AVX2", fairytile::dispatch::Tier::Avx2(_))
-        | ("AVX3_ZEN4", fairytile::dispatch::Tier::Avx512(_)) => true,
-        _ => false,
-    };
-    let scalar = match fairway.as_str() {
-        "scalar" => true,
-        "simd" if matching_simd => false,
-        _ => return Err("Fairway mode does not match the requested fixture".into()),
+    let (target, scalar) = match fairway.as_str() {
+        "scalar" => (support::target_bit(&isa)?, true),
+        "simd" => (support::highway_target(&isa)?, false),
+        _ => return Err("FAIRWAY_INTEGER_HASH_MODE must be scalar or simd".into()),
     };
     // SAFETY: the argument is the standalone paired fixture built from the
     // pinned source. Hold the library for all uses of its function pointers.

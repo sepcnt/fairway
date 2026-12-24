@@ -20,23 +20,19 @@ impl Drop for Fixture {
     }
 }
 
-mod support;
+use fairway_bench_algo as support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut c = Criterion::default().configure_from_args();
     let (path, isa) = support::fixture("iguana")?;
-    let avx2 = match isa.as_str() {
-        "AVX2" => true,
-        "AVX3_ZEN4" => false,
-        _ => return Err("unknown Highway target".into()),
-    };
+    let target = support::highway_target(&isa)?;
 
     // SAFETY: the caller passes only the workspace-built C++ fixture with
     // this ABI. Criterion uses its single fixture on the calling thread.
     let library = unsafe { Library::new(path)? };
     unsafe {
-        let select = library.get::<unsafe extern "C" fn(bool) -> bool>(b"fairway_iguana_select")?;
-        if !select(avx2) {
+        let select = library.get::<unsafe extern "C" fn(i64) -> bool>(b"fairway_iguana_select")?;
+        if !select(target) {
             return Err("required Highway ISA unavailable".into());
         }
         let create = library.get::<unsafe extern "C" fn() -> Raw>(b"fairway_iguana_new")?;

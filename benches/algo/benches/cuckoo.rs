@@ -54,18 +54,14 @@ use std::{cell::OnceCell, env};
 
 #[path = "cuckoo/build.rs"]
 mod build;
-mod support;
+use fairway_bench_algo as support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut c = Criterion::default().configure_from_args();
     let (path, isa) = support::fixture("cuckoo")?;
     let native = env::var_os("FAIRWAY_CUCKOO_NATIVE").is_some();
     let mode = if native { "native" } else { "scalar" };
-    let target = match isa.as_str() {
-        "AVX2" => 1_i64 << 9,
-        "AVX3_ZEN4" => 1_i64 << 6,
-        _ => return Err("unknown original ISA".into()),
-    };
+    let target = support::baseline_target(&isa)?;
     // SAFETY: the caller supplies the pinned fixture with the matching ABI.
     let lib = unsafe { Library::new(path)? };
     if native {

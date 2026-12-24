@@ -15,17 +15,12 @@ pub fn filter(input: &[f32], threshold: f32, output: &mut [u8]) -> usize {
     let threshold = exponent(threshold);
     fairytile::select_simd!(
         s,
-        avx512 => s.vectorize(#[inline(always)] || vector(s, input, threshold, output, pack_low_bytes,
+        avx512 => s.vectorize(#[inline(always)] || vector(s, input, threshold, output,
             |s: fearless_simd::Avx512, bytes, mask, output| {
                 s.compress_store_u8x64(bytes, mask, output).expect("input-sized output")
             })),
-        avx2 => s.vectorize(#[inline(always)] || vector(s, input, threshold, output, pack_low_bytes, exact_store)),
-        neon => s.vectorize(#[inline(always)] || vector(s, input, threshold, output, pack_low_bytes, exact_store)),
-        wasm => s.vectorize(#[inline(always)] || vector(s, input, threshold, output,
-            fearless_simd::WasmSimd128::pack_low_bytes,
-            |s: fearless_simd::WasmSimd128, bytes, mask, output| {
-                s.compress_store_u8x16(bytes, mask, output).expect("input-sized output")
-            })),
+        avx2 => s.vectorize(#[inline(always)] || vector(s, input, threshold, output, exact_store)),
+        portable => s.vectorize(#[inline(always)] || vector(s, input, threshold, output, exact_store)),
         scalar => scalar(input, threshold, output),
     )
 }
@@ -55,7 +50,6 @@ fn vector<S: Simd>(
     input: &[f32],
     threshold: u8,
     mut output: &mut [u8],
-    pack: impl Fn(S, [S::u32s; 4]) -> S::u8s,
     store: impl Fn(S, S::u8s, <S::u8s as SimdBase<S>>::Mask, &mut [u8]) -> (usize, &mut [u8]),
 ) -> usize {
     let lanes = S::f32s::LEN;
@@ -64,7 +58,8 @@ fn vector<S: Simd>(
     let mut written = 0;
     for row in &mut rows {
         let exp = |i| S::f32s::from_slice(s, &row[i * lanes..(i + 1) * lanes]).to_bits() >> 23u32;
-        let bytes = pack(s, [exp(0), exp(1), exp(2), exp(3)]);
+        // Truncating narrows discard the sign bit and preserve lane order.
+        let bytes = exp(0).narrow(exp(1)).narrow(exp(2).narrow(exp(3)));
         let mask = bytes.simd_gt(threshold_vec);
         let (count, rest) = store(s, bytes, mask, output);
         written += count;
@@ -73,15 +68,6 @@ fn vector<S: Simd>(
     written + scalar(rows.remainder(), threshold, output)
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-#[inline(always)]
-fn pack_low_bytes<S: Simd>(s: S, rows: [S::u32s; 4]) -> S::u8s {
-    let mask = S::u32s::splat(s, 255);
-    let [a, b, c, d] = rows.map(|v| v & mask);
-    a.narrow(b).narrow(c.narrow(d))
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
 fn exact_store<S: Simd>(
     _: S,

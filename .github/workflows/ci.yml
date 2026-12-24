@@ -125,8 +125,8 @@ jobs:
       - name: Clippy
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
         run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-      - name: Test stable SIMD partition and compression
-        run: cargo +stable test --locked -p fairway --test simd_partition
+      - name: Test Fairway kernels
+        run: cargo +stable test --locked -p fairway --lib --tests
       - name: Compile portable Wasm SIMD128
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.bootstrap.outcome == 'success' }}
         env:
@@ -157,13 +157,26 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
         env:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: bash .github/criterion/run-math-exp-neon.sh "$BEFORE"
+        run: bash .github/criterion/run-math-neon.sh exp "$BEFORE"
       - name: Upload NEON Exp original results
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: criterion-neon-exp
           path: ${{ runner.temp }}/math-exp/
+          if-no-files-found: ignore
+      - name: Original Log accuracy and Criterion on NEON
+        id: log-neon
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-math-neon.sh log "$BEFORE"
+      - name: Upload NEON Log original results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-log
+          path: ${{ runner.temp }}/math-log/
           if-no-files-found: ignore
       - name: Original Criterion on NEON
         id: neon

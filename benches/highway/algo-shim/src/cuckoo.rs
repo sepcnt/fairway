@@ -172,11 +172,5 @@ pub unsafe extern "C" fn fairway_cuckoo_worker(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn fairway_cuckoo_native_target() -> i64 {
-    match fairytile::dispatch::Tier::best() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        fairytile::dispatch::Tier::Avx2(_) => 1 << 9,
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        fairytile::dispatch::Tier::Avx512(_) => 1 << 6,
-        _ => 0,
-    }
+    super::native_target()
 }
