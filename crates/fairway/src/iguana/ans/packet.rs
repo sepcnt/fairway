@@ -67,11 +67,18 @@ impl Lookup<'_> {
                 let slots = state & mask;
                 let mut indices = [0u32; W];
                 slots.store_slice(&mut indices);
-                let codes = S::u32s::from_fn(s, |i| {
-                    let symbol = table.slots[(indices[i] & (TOTAL - 1)) as usize];
-                    dst[i] = symbol;
-                    table.freq_cum[symbol as usize]
-                });
+                let symbol = |slot: u32| table.slots[(slot & (TOTAL - 1)) as usize];
+                let codes = if W == 4 {
+                    // Issue all four independent byte lookups before following
+                    // their dependent frequency-table loads.
+                    *dst = indices.map(symbol);
+                    S::u32s::from_fn(s, |i| table.freq_cum[dst[i] as usize])
+                } else {
+                    S::u32s::from_fn(s, |i| {
+                        dst[i] = symbol(indices[i]);
+                        table.freq_cum[dst[i] as usize]
+                    })
+                };
                 (codes, slots - (codes >> 16))
             }
         };
@@ -99,7 +106,14 @@ fn renorm<S: Simd>(
         let i = if reverse { width - 1 - i } else { i };
         u32::from(u16::from_le_bytes(pairs[i]))
     });
-    let advance = mask.to_bitmask().count_ones() as usize * 2;
+    let bits = mask.to_bitmask();
+    let advance = if width == 4 {
+        // Twice the population count of a four-lane mask, in bytes.
+        const BYTES: [u8; 16] = [0, 2, 2, 4, 2, 4, 4, 6, 2, 4, 4, 6, 4, 6, 6, 8];
+        BYTES[bits as usize & 15] as usize
+    } else {
+        bits.count_ones() as usize * 2
+    };
     *words = if reverse {
         &words[..words.len() - advance]
     } else {
