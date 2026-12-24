@@ -22,6 +22,31 @@ fn striped_hash_agrees_across_step_and_padding_boundaries() {
 }
 
 #[test]
+fn streaming_hash_preserves_delayed_words_across_tiles() {
+    fn check<const S: usize>(data: &[u8]) {
+        let key = LeMacKey::<S>::new([7; 16]);
+        let nonce = [9; 16];
+        let mut reference = key.state();
+        for chunk in data.chunks(4096) {
+            reference.update(chunk);
+        }
+        let expected = reference.finalize(&key, nonce, &[]);
+        assert_eq!(key.hash(nonce, data), expected);
+
+        let mut state = key.state();
+        state.update(&data[..257]);
+        assert_eq!(state.finalize(&key, nonce, &data[257..]), expected);
+        state.update(&data[257..]);
+        assert_eq!(state.finalize(&key, nonce, &[]), expected);
+    }
+    let data: Vec<_> = (0..(1 << 20) + 32768 + 511)
+        .map(|i| (i * 37 + i / 53) as u8)
+        .collect();
+    check::<1>(&data);
+    check::<2>(&data);
+}
+
+#[test]
 fn iguana_ans_round_trips_across_vector_and_word_tails() {
     use iguana::ans;
     let mut scratch = vec![0; ans::scratch_size(8192).unwrap()];

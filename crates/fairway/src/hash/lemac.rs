@@ -13,6 +13,8 @@ const ZERO: Block = [0; 16];
 const WORDS: usize = 9;
 const MAX_ROUNDS: usize = 10;
 const MAX_BUFFER: usize = 256;
+const TILE: usize = 16 * 1024;
+const STREAM: usize = 1 << 20;
 const PI: Block = [
     0x24, 0x3f, 0x6a, 0x88, 0x85, 0xa3, 0x08, 0xd3, 0x13, 0x19, 0x8a, 0x2e, 0x03, 0x70, 0x73, 0x44,
 ];
@@ -76,17 +78,34 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
         ))]
         if let Some(aes) = fearless_simd::Aes::detect() {
             #[cfg(target_arch = "x86_64")]
-            if S == 2
-                && let Some(pair) = AesPair::detect()
-            {
-                return pair.vectorize(
-                    #[inline(always)]
-                    |pair| self.hash_pair(aes, pair, nonce, input),
-                );
+            if let Some(pair) = AesPair::detect() {
+                // Even one stripe benefits from the larger register file.
+                // The AES operations and message layout stay the same.
+                if let fairytile::dispatch::Tier::Avx512(s) = fairytile::dispatch::Tier::best() {
+                    use fearless_simd::Simd;
+                    return s.vectorize(
+                        #[inline(always)]
+                        || {
+                            if S == 2 {
+                                self.hash_pair::<true>(aes, pair, nonce, input)
+                            } else {
+                                Accumulator::finish::<_, F, true>(
+                                    aes, self, &self.init, None, nonce, input,
+                                )
+                            }
+                        },
+                    );
+                }
+                if S == 2 {
+                    return pair.vectorize(
+                        #[inline(always)]
+                        |pair| self.hash_pair::<false>(aes, pair, nonce, input),
+                    );
+                }
             }
             return aes.vectorize(
                 #[inline(always)]
-                |aes| Accumulator::finish(aes, self, &self.init, None, nonce, input),
+                |aes| Accumulator::finish::<_, F, false>(aes, self, &self.init, None, nonce, input),
             );
         }
         self.hash_scalar(nonce, input)
@@ -94,7 +113,7 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
 
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
-    fn hash_pair(
+    fn hash_pair<const WIDE: bool>(
         &self,
         aes: fearless_simd::Aes,
         pair: AesPair,
@@ -115,8 +134,8 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
             core::array::from_fn(|i| AesPairBlock::load(&words[i]))
         };
         let (steps, tail) = input.as_chunks::<STEP>();
-        // Eight-step groups help cache-resident messages. Keep four steps
-        // for streaming inputs and the final partial group.
+        // Eight steps for cache-resident messages. For streaming inputs
+        // the wide backend runs the simple loop without extra unrolling.
         let (bulk, rest) = if input.len() <= 2 << 20 {
             steps.as_chunks::<8>()
         } else {
@@ -127,7 +146,11 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
                 stripe.step(pair, load(step));
             }
         }
-        let (groups, last) = rest.as_chunks::<4>();
+        let (groups, last) = if WIDE {
+            (&[][..], rest)
+        } else {
+            rest.as_chunks::<4>()
+        };
         for group in groups {
             for step in group {
                 stripe.step(pair, load(step));
@@ -205,6 +228,23 @@ impl<const S: usize> Accumulator<S> {
 
     #[inline(always)]
     fn absorb_with<A: Rounds>(&mut self, aes: A, input: &[u8]) {
+        // Without paired AES both stripes read every cache line. Process
+        // each tile twice while it is still hot, including for large updates.
+        if S == 2 && input.len() > STREAM {
+            let (bulk, tail) = input.as_chunks::<TILE>();
+            for tile in bulk {
+                self.absorb_tile(aes, tile);
+            }
+            if !tail.is_empty() {
+                self.absorb_tile(aes, tail);
+            }
+        } else {
+            self.absorb_tile(aes, input);
+        }
+    }
+
+    #[inline(always)]
+    fn absorb_tile<A: Rounds>(&mut self, aes: A, input: &[u8]) {
         let data = input.as_chunks::<16>().0;
         for s in 0..S {
             let mut stripe = self.stripe(aes, s);
@@ -239,11 +279,11 @@ impl<const S: usize> Accumulator<S> {
         nonce: Block,
         suffix: &[u8],
     ) -> Block {
-        Self::finish(Scalar, key, words, delay, nonce, suffix)
+        Self::finish::<_, F, false>(Scalar, key, words, delay, nonce, suffix)
     }
 
     #[inline(always)]
-    fn finish<A: Rounds, const F: bool>(
+    fn finish<A: Rounds, const F: bool, const WIDE: bool>(
         aes: A,
         key: &LeMacKey<S, F>,
         words: &[[Block; WORDS]; S],
@@ -251,6 +291,18 @@ impl<const S: usize> Accumulator<S> {
         nonce: Block,
         suffix: &[u8],
     ) -> Block {
+        let mut accum;
+        let (words, delay, suffix) = if S == 2 && suffix.len() > STREAM {
+            accum = Self {
+                words: *words,
+                delay: delay.copied().unwrap_or([[ZERO; 4]; S]),
+            };
+            let (bulk, tail) = suffix.split_at(suffix.len() / TILE * TILE);
+            accum.absorb_with(aes, bulk);
+            (&accum.words, Some(&accum.delay), tail)
+        } else {
+            (words, delay, suffix)
+        };
         let whole = suffix.len() / Self::STEP_BYTES * Self::STEP_BYTES;
         let (data, tail) = suffix.split_at(whole);
         let data = data.as_chunks::<16>().0;
@@ -268,7 +320,11 @@ impl<const S: usize> Accumulator<S> {
                 words: words.each_ref().map(|x| aes.load(x)),
                 delay,
             };
-            stripe.absorb::<A, S>(aes, s, data);
+            let mut rest = data;
+            if WIDE && S == 1 && data.len() > STREAM / 16 {
+                rest = stripe.absorb_groups::<A, S, 6>(aes, s, rest);
+            }
+            stripe.absorb::<A, S>(aes, s, rest);
             stripe.step(aes, Self::load_step(aes, s, pad.as_chunks::<16>().0));
             total = stripe.seal(aes, total, zero, rounds, |i| aes.load(&keys[i]));
         }
@@ -339,6 +395,26 @@ impl<W: Copy> Stripe<W> {
     }
 
     #[inline(always)]
+    fn absorb_groups<'a, A: Rounds<Word = W>, const S: usize, const N: usize>(
+        &mut self,
+        aes: A,
+        stripe: usize,
+        mut data: &'a [Block],
+    ) -> &'a [Block] {
+        let step = 4 * S;
+        while let Some((bulk, rest)) = data.split_at_checked(N * step) {
+            for i in 0..N {
+                self.step(
+                    aes,
+                    Accumulator::<S>::load_step(aes, stripe, &bulk[i * step..]),
+                );
+            }
+            data = rest;
+        }
+        data
+    }
+
+    #[inline(always)]
     fn absorb<A: Rounds<Word = W>, const S: usize>(
         &mut self,
         aes: A,
@@ -346,25 +422,11 @@ impl<W: Copy> Stripe<W> {
         mut data: &[Block],
     ) {
         let step = 4 * S;
-        // Four steps keep a single stripe live without spilling a second
-        // stripe on NEON. The two-step loop also handles the remainder.
+        // Four steps keep a single stripe live without spilling on NEON.
         if cfg!(target_arch = "aarch64") {
-            while let Some((bulk, rest)) = data.split_at_checked(4 * step) {
-                for i in 0..4 {
-                    self.step(
-                        aes,
-                        Accumulator::<S>::load_step(aes, stripe, &bulk[i * step..]),
-                    );
-                }
-                data = rest;
-            }
+            data = self.absorb_groups::<A, S, 4>(aes, stripe, data);
         }
-        while let Some((pair, rest)) = data.split_at_checked(2 * step) {
-            let (first, second) = pair.split_at(step);
-            self.step(aes, Accumulator::<S>::load_step(aes, stripe, first));
-            self.step(aes, Accumulator::<S>::load_step(aes, stripe, second));
-            data = rest;
-        }
+        data = self.absorb_groups::<A, S, 2>(aes, stripe, data);
         if data.len() >= step {
             self.step(aes, Accumulator::<S>::load_step(aes, stripe, data));
         }
@@ -426,7 +488,14 @@ impl<const S: usize> LeMacState<S> {
                 #[inline(always)]
                 |aes| {
                     self.finalize_with(aes, suffix, |accum, tail| {
-                        Accumulator::finish(aes, key, &accum.words, Some(&accum.delay), nonce, tail)
+                        Accumulator::finish::<_, F, false>(
+                            aes,
+                            key,
+                            &accum.words,
+                            Some(&accum.delay),
+                            nonce,
+                            tail,
+                        )
                     })
                 },
             );
