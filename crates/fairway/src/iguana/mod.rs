@@ -1,5 +1,7 @@
 //! Portable components of the Iguana block format.
 
+use std::sync::Arc;
+
 pub mod ans;
 
 const CHUNK: usize = 256 << 10;
@@ -15,6 +17,7 @@ pub use encode::{EncodeWorkspace, ParallelEncoder, compress_scalar};
 /// Reusable compression and decompression storage for a fixed worker count.
 pub struct Workspace {
     workers: usize,
+    pool: Option<ChunkPool>,
     encoder: Option<ParallelEncoder>,
     decoder: Option<ParallelDecoder>,
 }
@@ -24,6 +27,7 @@ impl Workspace {
     pub fn new(workers: usize) -> Option<Self> {
         (workers != 0).then_some(Self {
             workers,
+            pool: None,
             encoder: None,
             decoder: None,
         })
@@ -51,10 +55,19 @@ impl Workspace {
         self.decoder()?.reserve(size)
     }
 
+    // Encoding and decoding borrow the workspace exclusively. Both can
+    // reuse the same helpers, even when their scratch is retained separately.
+    fn pool(&mut self) -> Option<ChunkPool> {
+        if self.pool.is_none() {
+            self.pool = Some(ChunkPool::new(self.workers)?);
+        }
+        self.pool.clone()
+    }
+
     /// Get the encoder with its retained buffers.
     pub fn encoder(&mut self) -> Option<&mut ParallelEncoder> {
         if self.encoder.is_none() {
-            self.encoder = Some(ParallelEncoder::new(self.workers)?);
+            self.encoder = Some(ParallelEncoder::with_pool(self.workers, self.pool()?));
         }
         self.encoder.as_mut()
     }
@@ -62,13 +75,14 @@ impl Workspace {
     /// Get the decoder with its retained buffers.
     pub fn decoder(&mut self) -> Option<&mut ParallelDecoder> {
         if self.decoder.is_none() {
-            self.decoder = Some(ParallelDecoder::new(self.workers)?);
+            self.decoder = Some(ParallelDecoder::with_pool(self.workers, self.pool()?));
         }
         self.decoder.as_mut()
     }
 }
 
-struct ChunkPool(Option<rayon::ThreadPool>);
+#[derive(Clone)]
+struct ChunkPool(Option<Arc<rayon::ThreadPool>>);
 
 impl ChunkPool {
     fn new(workers: usize) -> Option<Self> {
@@ -82,47 +96,47 @@ impl ChunkPool {
             .num_threads(helpers)
             .build()
             .ok()
-            .map(|pool| Self(Some(pool)))
+            .map(|pool| Self(Some(Arc::new(pool))))
     }
-}
 
-// The calling thread is one of the requested workers. Only handing out the
-// next disjoint chunk is serialized; each worker owns its scratch throughout.
-fn run_chunks<W: Send, I: Iterator + Send>(
-    pool: &ChunkPool,
-    workers: &mut [W],
-    chunks: I,
-    process: impl Fn(&mut W, I::Item) -> Option<()> + Sync,
-) -> Option<()> {
-    let pending = std::sync::Mutex::new(Some(chunks));
-    let drain = |worker: &mut W| loop {
-        let next = pending.lock().unwrap().as_mut().and_then(Iterator::next);
-        let Some(chunk) = next else { break };
-        if process(worker, chunk).is_none() {
-            *pending.lock().unwrap() = None;
-            break;
-        }
-    };
-    let (caller, helpers) = workers.split_first_mut()?;
-    if let Some(pool) = &pool.0 {
-        pool.in_place_scope(|scope| {
-            for helper in helpers {
-                scope.spawn(|_| drain(helper));
+    // The calling thread is one of the requested workers. Only handing out the
+    // next disjoint chunk is serialized; each worker owns its scratch throughout.
+    fn run_chunks<W: Send, I: Iterator + Send>(
+        &self,
+        workers: &mut [W],
+        chunks: I,
+        process: impl Fn(&mut W, I::Item) -> Option<()> + Sync,
+    ) -> Option<()> {
+        let pending = std::sync::Mutex::new(Some(chunks));
+        let drain = |worker: &mut W| loop {
+            let next = pending.lock().unwrap().as_mut().and_then(Iterator::next);
+            let Some(chunk) = next else { break };
+            if process(worker, chunk).is_none() {
+                *pending.lock().unwrap() = None;
+                break;
             }
-            drain(caller);
-        });
-    } else {
-        std::thread::scope(|scope| {
-            for helper in helpers {
-                if std::thread::Builder::new()
-                    .spawn_scoped(scope, || drain(helper))
-                    .is_err()
-                {
-                    break;
+        };
+        let (caller, helpers) = workers.split_first_mut()?;
+        if let Some(pool) = &self.0 {
+            pool.in_place_scope(|scope| {
+                for helper in helpers {
+                    scope.spawn(|_| drain(helper));
                 }
-            }
-            drain(caller);
-        });
+                drain(caller);
+            });
+        } else {
+            std::thread::scope(|scope| {
+                for helper in helpers {
+                    if std::thread::Builder::new()
+                        .spawn_scoped(scope, || drain(helper))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                drain(caller);
+            });
+        }
+        pending.into_inner().unwrap().map(|_| ())
     }
-    pending.into_inner().unwrap().map(|_| ())
 }

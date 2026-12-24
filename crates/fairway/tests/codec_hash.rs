@@ -91,3 +91,21 @@ fn iguana_parallel_chunks_preserve_order_and_reuse_workspace() {
         assert_eq!(&decoded[..n], input);
     }
 }
+
+#[test]
+fn iguana_scratch_scales_with_active_workers() {
+    use iguana::Workspace;
+    let size = (256 << 10) + 1;
+    let mut workspace = Workspace::new(8).unwrap();
+    let mut two = Workspace::new(2).unwrap();
+    assert_eq!(Workspace::size_for(size, 8), Workspace::size_for(size, 2));
+    workspace.reserve(size).unwrap();
+    two.reserve(size).unwrap();
+    assert_eq!(workspace.capacity(), two.capacity());
+    let larger = 1 << 20;
+    workspace.reserve(larger).unwrap();
+    let capacity = workspace.capacity();
+    assert!(capacity >= Workspace::size_for(larger, 8).unwrap());
+    workspace.reserve(size).unwrap();
+    assert_eq!(workspace.capacity(), capacity);
+}

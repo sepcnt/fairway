@@ -529,12 +529,15 @@ pub struct ParallelEncoder {
 impl ParallelEncoder {
     /// Count the caller as one of the requested workers.
     pub fn new(workers: usize) -> Option<Self> {
-        let pool = super::ChunkPool::new(workers)?;
-        Some(Self {
+        Some(Self::with_pool(workers, super::ChunkPool::new(workers)?))
+    }
+
+    pub(super) fn with_pool(workers: usize, pool: super::ChunkPool) -> Self {
+        Self {
             pool,
             workers: (0..workers).map(|_| EncodeWorkspace::default()).collect(),
             chunks: Vec::new(),
-        })
+        }
     }
 
     /// Working bytes allocated by reserve; excludes the worker pool itself.
@@ -558,6 +561,7 @@ impl ParallelEncoder {
         }
         let count = size.div_ceil(CHUNK);
         workers
+            .min(count)
             .checked_mul(EncodeWorkspace::size_for(CHUNK)?)?
             .checked_add(count * size_of::<EncodedChunk>() + size)
     }
@@ -582,8 +586,8 @@ impl ParallelEncoder {
                 slot.payload.resize(extent, 0);
             }
         }
-        for ws in &mut self.workers {
-            ws.reserve(size.min(CHUNK))?;
+        for ws in self.workers.iter_mut().take(count) {
+            ws.reserve(CHUNK)?;
         }
         Some(())
     }
@@ -597,8 +601,7 @@ impl ParallelEncoder {
         self.reserve(input.len())?;
         let chunks = &mut self.chunks[..count];
         let active = count.min(self.workers.len());
-        super::run_chunks(
-            &self.pool,
+        self.pool.run_chunks(
             &mut self.workers[..active],
             chunks.iter_mut().zip(input.chunks(CHUNK)).enumerate(),
             |ws, (chunk, (slot, input))| {

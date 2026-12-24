@@ -308,13 +308,16 @@ pub struct ParallelDecoder {
 impl ParallelDecoder {
     /// Count the caller as one of the requested workers.
     pub fn new(workers: usize) -> Option<Self> {
-        let pool = super::ChunkPool::new(workers)?;
-        Some(Self {
+        Some(Self::with_pool(workers, super::ChunkPool::new(workers)?))
+    }
+
+    pub(super) fn with_pool(workers: usize, pool: super::ChunkPool) -> Self {
+        Self {
             pool,
             scratch: vec![Vec::new(); workers],
             commands: Vec::new(),
             reserved_parallel: false,
-        })
+        }
     }
 
     pub(super) fn capacity(&self) -> usize {
@@ -327,7 +330,7 @@ impl ParallelDecoder {
         if count <= 1 || workers == 1 {
             Some(WORKER_SCRATCH)
         } else {
-            (workers - 1)
+            (workers.min(count) - 1)
                 .checked_mul(CHUNK_SCRATCH)?
                 .checked_add(WORKER_SCRATCH + count * size_of::<Command>())
         }
@@ -342,7 +345,7 @@ impl ParallelDecoder {
             self.commands
                 .try_reserve_exact(count.saturating_sub(self.commands.len()))
                 .ok()?;
-            self.reserve_worker_scratch(self.scratch.len(), CHUNK_SCRATCH)?;
+            self.reserve_worker_scratch(count.min(self.scratch.len()), CHUNK_SCRATCH)?;
             self.reserved_parallel = true;
         }
         Some(())
@@ -405,10 +408,9 @@ impl ParallelDecoder {
             }
             return Some(total);
         }
-        self.reserve_worker_scratch(self.scratch.len(), needed)?;
         let active = count.min(self.scratch.len());
-        super::run_chunks(
-            &self.pool,
+        self.reserve_worker_scratch(active, needed)?;
+        self.pool.run_chunks(
             &mut self.scratch[..active],
             output.chunks_mut(CHUNK).zip(&self.commands),
             |scratch, (dst, command)| command.decode_chunk(input, dst, scratch, decode_entropy),
