@@ -96,7 +96,11 @@ macro_rules! kernels {
         }
 
         #[inline(always)]
-        pub(super) fn $sn<S: Simd, const FLOOR: bool>(s: S, d: Divisor<$i>, values: &mut [$i]) {
+        pub(super) fn $sn<S: fairway_simd::Native, const FLOOR: bool>(
+            s: S,
+            d: Divisor<$i>,
+            values: &mut [$i],
+        ) {
             let sign_d = S::$iv::splat(s, d.value >> (<$i>::BITS - 1));
             let zero = S::$iv::splat(s, 0);
             if FLOOR && d.value == -1 {

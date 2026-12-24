@@ -1,6 +1,7 @@
 //! Exact u32 membership with two candidate buckets and two slots per bucket.
 
-use fearless_simd::{WordTable, prelude::*};
+use fairway_simd::{Native, WordTable};
+use fearless_simd::prelude::*;
 use rayon::prelude::*;
 
 use super::integer::WeakTwoMul;
@@ -160,7 +161,7 @@ impl Cuckoo2x2 {
     }
 
     #[inline(always)]
-    fn missing_vector<S: Simd>(&self, simd: S, keys: &[u32]) -> u64 {
+    fn missing_vector<S: Native>(&self, simd: S, keys: &[u32]) -> u64 {
         let Some(entries) = WordTable::new(&self.entries) else {
             return self.missing_scalar(keys);
         };

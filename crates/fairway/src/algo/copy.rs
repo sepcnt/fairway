@@ -7,7 +7,7 @@ pub trait CopyElement: sealed::CopyElement {}
 
 /// Destination slot for a conditional copy: initialized or uninitialized.
 pub trait CopyOutput<T: Copy>:
-    sealed::CopyOutput<T> + fearless_simd::CompressDestination<T>
+    sealed::CopyOutput<T> + fairway_simd::CompressDestination<T>
 {
 }
 impl<T: Copy> CopyOutput<T> for T {}
@@ -116,7 +116,7 @@ macro_rules! elements {
                 fairytile::select_simd!(
                     s,
                     avx512 => s.vectorize(|| copy_vectors(s, input, output, predicate,
-                        |s: fearless_simd::Avx512, row, mask, output| s.$native(row, mask, output))),
+                        |s: fearless_simd::Avx512, row, mask, output| fairway_simd::x86::$native(s, row, mask, output))),
                     avx2 => {
                         #[inline(always)]
                         fn run_blocks<S: Simd, P: CopyPredicate<$ty>, O: CopyOutput<$ty>>(

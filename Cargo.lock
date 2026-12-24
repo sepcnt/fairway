@@ -180,6 +180,7 @@ name = "fairway"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "fairway-simd",
  "fairytile",
  "fearless_simd",
  "getrandom",
@@ -230,6 +231,7 @@ name = "fairway-highway-algo-shim"
 version = "0.1.0"
 dependencies = [
  "fairway",
+ "fairway-simd",
  "fairytile",
  "fearless_simd",
  "rayon",
@@ -247,6 +249,13 @@ name = "fairway-highway-sort-shim"
 version = "0.1.0"
 dependencies = [
  "fairway",
+]
+
+[[package]]
+name = "fairway-simd"
+version = "0.1.0"
+dependencies = [
+ "fearless_simd",
 ]
 
 [[package]]

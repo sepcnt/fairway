@@ -3,6 +3,7 @@
 
 use crate::sort::Order;
 use crate::sort::traits::KeyLane;
+use fairway_simd::{Native, Partition};
 use fairytile::CompressWindow;
 use fearless_simd::{prelude::*, u32x8};
 
@@ -23,7 +24,7 @@ pub(in crate::sort) fn partition_u32(
     )
 }
 
-fn partition_blocks<S: Simd>(s: S, keys: &mut [u32], pivot: u32, order: Order) -> (usize, usize) {
+fn partition_blocks<S: Native>(s: S, keys: &mut [u32], pivot: u32, order: Order) -> (usize, usize) {
     s.vectorize(
         #[inline(always)]
         || {
@@ -165,7 +166,7 @@ impl Window {
     }
 
     #[inline(always)]
-    fn emit<S: Simd, const DESC: bool>(
+    fn emit<S: Native, const DESC: bool>(
         &mut self,
         keys: &mut [u32],
         x: u32x8<S>,
@@ -205,7 +206,7 @@ impl Window {
 }
 
 #[inline(always)]
-fn streaming<S: Simd, const DESC: bool>(s: S, keys: &mut [u32], pivot: u32) -> (usize, usize) {
+fn streaming<S: Native, const DESC: bool>(s: S, keys: &mut [u32], pivot: u32) -> (usize, usize) {
     if keys.len() < 16 {
         return inner::<S, DESC>(s, keys, pivot);
     }
@@ -217,7 +218,7 @@ fn streaming<S: Simd, const DESC: bool>(s: S, keys: &mut [u32], pivot: u32) -> (
 
 // Splits the strict prefix and counts equals while scanning original keys.
 #[inline(always)]
-fn split<S: Simd, const DESC: bool>(s: S, keys: &mut [u32], pivot: u32) -> (usize, usize) {
+fn split<S: Native, const DESC: bool>(s: S, keys: &mut [u32], pivot: u32) -> (usize, usize) {
     assert!(keys.len() >= 16);
     let n = keys.len();
     let first = u32x8::<S>::from_slice(s, &keys[..8]);

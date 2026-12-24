@@ -1,5 +1,6 @@
 //! Signed 32-bit keys using the shared VQSort range, pivot and base-case schedule.
 //! Float32 feeds the same integer kernel through an order-preserving bit view.
+use fairway_simd::Partition;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use fairytile::CompressWindow;
 #[cfg(any(
@@ -371,7 +372,7 @@ fn decode_floats<S: Simd, V: SimdInt<S, Element = i32>>(s: S, words: &mut [i32])
 #[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
 struct PortableStore;
 #[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
-impl<S: Simd, V: SimdBase<S, Element = i32>> PartitionStore<S, V> for PortableStore {
+impl<S: Simd, V: Partition<S, Element = i32>> PartitionStore<S, V> for PortableStore {
     #[inline(always)]
     fn pack(block: V, mask: V::Mask) -> (V, usize) {
         block.partition(mask)
@@ -474,10 +475,16 @@ impl<const RAW_FLOAT: bool, const STRICT_CUT: bool> PartitionStore<Avx2, i32x8<A
         window.write_tail::<_, _, 8>(
             keys,
             #[inline(always)]
-            |part| s.load_i32x8_prefix(part),
+            |part| fairway_simd::x86::load_i32x8_zero(s, part),
             #[inline(always)]
             |block, live, dst| {
-                s.partition_i32x8_ends(block, Self::on_left::<DESC>(block, pivot), live, dst)
+                fairway_simd::x86::partition_i32x8_ends(
+                    s,
+                    block,
+                    Self::on_left::<DESC>(block, pivot),
+                    live,
+                    dst,
+                )
             },
         );
     }
@@ -539,7 +546,7 @@ impl<const RAW_FLOAT: bool> PartitionStore<Avx512, i32x16<Avx512>> for Avx512Sto
         block: i32x16<Avx512>,
         mask: <i32x16<Avx512> as SimdBase<Avx512>>::Mask,
     ) -> (i32x16<Avx512>, usize) {
-        block.token().partition_i32x16_compact(block, mask)
+        fairway_simd::x86::partition_i32x16_compact(block.token(), block, mask)
     }
 
     #[inline(always)]
@@ -549,7 +556,8 @@ impl<const RAW_FLOAT: bool> PartitionStore<Avx512, i32x16<Avx512>> for Avx512Sto
         left: &mut [i32],
         right: &mut [i32],
     ) -> usize {
-        block.token().partition_i32x16_store(
+        fairway_simd::x86::partition_i32x16_store(
+            block.token(),
             block,
             mask,
             left.first_chunk_mut::<16>().unwrap(),
@@ -568,10 +576,16 @@ impl<const RAW_FLOAT: bool> PartitionStore<Avx512, i32x16<Avx512>> for Avx512Sto
         window.write_tail::<_, _, 16>(
             keys,
             #[inline(always)]
-            |part| s.load_i32x16_prefix(part),
+            |part| fairway_simd::x86::load_i32x16_prefix(s, part),
             #[inline(always)]
             |block, live, dst| {
-                s.partition_i32x16_ends(block, Self::on_left::<DESC>(block, pivot), live, dst)
+                fairway_simd::x86::partition_i32x16_ends(
+                    s,
+                    block,
+                    Self::on_left::<DESC>(block, pivot),
+                    live,
+                    dst,
+                )
             },
         );
     }

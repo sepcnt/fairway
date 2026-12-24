@@ -126,7 +126,7 @@ jobs:
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
         run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - name: Test Fairway kernels
-        run: cargo +stable test --locked -p fairway --lib --tests
+        run: cargo +stable test --locked -p fairway -p fairway-simd --lib --tests
       - name: Compile portable Wasm SIMD128
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.bootstrap.outcome == 'success' }}
         env:
@@ -208,7 +208,7 @@ jobs:
         run: |
           if [[ $BEFORE =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
               git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/algo/unique.rs \
-                benches/highway/original-algo-unique.cc patches upstream/fearless_simd; then
+                benches/highway/original-algo-unique.cc crates/fairway-simd patches upstream/fearless_simd; then
             echo 'Unique backend unchanged.'
             exit 0
           fi
@@ -239,7 +239,7 @@ jobs:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: |
           if [[ $BEFORE =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
-              git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/base64.rs patches upstream/fearless_simd; then
+              git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/base64.rs crates/fairway-simd patches upstream/fearless_simd; then
             echo 'Base64 backend unchanged.'
             exit 0
           fi

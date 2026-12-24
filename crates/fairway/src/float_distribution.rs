@@ -17,7 +17,7 @@ pub fn filter(input: &[f32], threshold: f32, output: &mut [u8]) -> usize {
         s,
         avx512 => s.vectorize(#[inline(always)] || vector(s, input, threshold, output,
             |s: fearless_simd::Avx512, bytes, mask, output| {
-                s.compress_store_u8x64(bytes, mask, output).expect("input-sized output")
+                fairway_simd::x86::compress_store_u8x64(s, bytes, mask, output).expect("input-sized output")
             })),
         avx2 => s.vectorize(#[inline(always)] || vector(s, input, threshold, output, exact_store)),
         portable => s.vectorize(#[inline(always)] || vector(s, input, threshold, output, exact_store)),

@@ -21,6 +21,7 @@ rayon = "1"
 criterion = "0.7"
 libloading = "0.9"
 fairway = { path = "crates/fairway", default-features = false }
+fairway-simd = { path = "crates/fairway-simd" }
 fairytile = { path = "crates/fairytile" }
 fairytile-macros = { path = "crates/fairytile-macros" }
 fairytile-schedule = { path = "crates/fairytile-schedule" }

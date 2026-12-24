@@ -41,13 +41,13 @@ impl SymbolTable {
 }
 
 enum Lookup<'a> {
-    Dense(fearless_simd::WordTable<'a>),
+    Dense(fairway_simd::WordTable<'a>),
     Split(&'a SymbolTable),
 }
 
 impl Lookup<'_> {
     #[inline(always)]
-    fn decode<S: Simd, const W: usize>(
+    fn decode<S: fairway_simd::Native, const W: usize>(
         &self,
         s: S,
         state: S::u32s,
@@ -130,7 +130,7 @@ fn renorm<S: Simd>(
     }
 }
 
-pub(super) fn decode<S: Simd, const N: usize, const W: usize>(
+pub(super) fn decode<S: fairway_simd::Native, const N: usize, const W: usize>(
     s: S,
     input: &[u8],
     output: &mut [u8],
@@ -154,7 +154,7 @@ pub(super) fn decode<S: Simd, const N: usize, const W: usize>(
                 if N != 2 {
                     return decode_payload(payload, &dense, output);
                 }
-                Lookup::Dense(fearless_simd::WordTable::new(&dense)?)
+                Lookup::Dense(fairway_simd::WordTable::new(&dense)?)
             } else {
                 split = SymbolTable::new(&model);
                 Lookup::Split(&split)

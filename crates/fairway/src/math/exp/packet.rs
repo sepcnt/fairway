@@ -85,7 +85,7 @@ macro_rules! packet {
         ) -> V
         where
             V: fearless_simd::SimdFloat<fearless_simd::Avx512, Element = $t>
-                + fearless_simd::Avx512Scale,
+                + fairway_simd::x86::Avx512Scale,
         {
             use fearless_simd::Avx512;
             if !BASE2 && !FAST && SUBNORMALS {

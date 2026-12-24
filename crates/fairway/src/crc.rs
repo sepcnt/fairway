@@ -40,7 +40,7 @@ pub fn crc64_xz(input: &[u8], previous: u64) -> u64 {
         let (blocks, tail) = input.as_chunks::<16>();
         // With only one block there is nothing to fold into it.
         if let [first, _, ..] = blocks
-            && let Some(clmul) = fearless_simd::ClMul::detect()
+            && let Some(clmul) = fairway_simd::ClMul::detect()
         {
             // The low lane is the more significant half in reflected order.
             // CLMUL contributes an extra x on reflected inputs, as in Highway.

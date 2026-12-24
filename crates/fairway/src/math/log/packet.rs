@@ -72,7 +72,7 @@ macro_rules! log_packets {
         pub fn vector_fast_log_avx512<V, const BASE: u8>(x: V) -> V
         where
             V: fearless_simd::SimdFloat<fearless_simd::Avx512, Element = $t>
-                + fearless_simd::Avx512LogReduce,
+                + fairway_simd::x86::Avx512LogReduce,
         {
             use fearless_simd::Avx512;
             let (mantissa, exponent) = x.log_reduce();
@@ -97,7 +97,7 @@ macro_rules! log_packets {
         pub fn vector_fast_log1p_avx512<V>(x: V) -> V
         where
             V: fearless_simd::SimdFloat<fearless_simd::Avx512, Element = $t>
-                + fearless_simd::Avx512LogReduce,
+                + fairway_simd::x86::Avx512LogReduce,
         {
             let y = x + 1.0;
             let (mantissa, exponent) = y.log_reduce();

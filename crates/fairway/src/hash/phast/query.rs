@@ -1,11 +1,12 @@
 //! SIMD batch queries over packed bucket seed words.
 
-use fearless_simd::{WordTable, prelude::*};
+use fairway_simd::{Native, WordTable};
+use fearless_simd::prelude::*;
 
 use super::{Key, Phast, Triple32, WeakXmx};
 
 #[inline(always)]
-fn positions<S: Simd>(
+fn positions<S: Native>(
     s: S,
     placement: super::Placement,
     table: WordTable<'_>,
@@ -26,7 +27,7 @@ fn positions<S: Simd>(
 }
 
 #[inline(always)]
-fn packets<S: Simd, K: Key>(
+fn packets<S: Native, K: Key>(
     s: S,
     table: &Phast<K>,
     keys: &[K],

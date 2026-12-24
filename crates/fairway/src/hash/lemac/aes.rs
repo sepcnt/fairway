@@ -160,8 +160,8 @@ impl Rounds for Scalar {
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-impl Mix for fearless_simd::Aes {
-    type Word = fearless_simd::AesBlock;
+impl Mix for fairway_simd::Aes {
+    type Word = fairway_simd::AesBlock;
 
     #[inline(always)]
     fn xor(self, a: Self::Word, b: Self::Word) -> Self::Word {
@@ -178,7 +178,7 @@ impl Mix for fearless_simd::Aes {
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-impl Rounds for fearless_simd::Aes {
+impl Rounds for fairway_simd::Aes {
     #[inline(always)]
     fn load(self, bytes: &Block) -> Self::Word {
         Self::Word::load(bytes)
@@ -194,8 +194,8 @@ impl Rounds for fearless_simd::Aes {
 }
 
 #[cfg(target_arch = "x86_64")]
-impl Mix for fearless_simd::AesPair {
-    type Word = fearless_simd::AesPairBlock;
+impl Mix for fairway_simd::AesPair {
+    type Word = fairway_simd::AesPairBlock;
 
     #[inline(always)]
     fn xor(self, a: Self::Word, b: Self::Word) -> Self::Word {

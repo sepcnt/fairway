@@ -1,5 +1,10 @@
 //! Interleaved two-lane records. All comparisons, layout changes and
 //! compaction decisions operate on complete records, never one lane alone.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+use fairway_simd::Partition;
 use fairytile::{CompressWindow, network::NetworkLanes};
 use fearless_simd::prelude::*;
 #[cfg(any(
@@ -168,9 +173,8 @@ fn pack_wide(
     v: u64x8<Avx512>,
     mask: <u64x8<Avx512> as SimdBase<Avx512>>::Mask,
 ) -> (u64x8<Avx512>, usize) {
-    let (packed, count) = v
-        .token()
-        .partition_u128x4_by_odd_lanes(v.cast_signed(), mask);
+    let (packed, count) =
+        fairway_simd::x86::partition_u128x4_by_odd_lanes(v.token(), v.cast_signed(), mask);
     (packed.cast_unsigned(), count * 2)
 }
 
@@ -180,9 +184,8 @@ fn pack_two_records(
     value: u64x4<Avx2>,
     mask: <u64x4<Avx2> as SimdBase<Avx2>>::Mask,
 ) -> (u64x4<Avx2>, usize) {
-    let (packed, count) = value
-        .token()
-        .partition_u128x2_by_odd_lanes(value.cast_signed(), mask);
+    let (packed, count) =
+        fairway_simd::x86::partition_u128x2_by_odd_lanes(value.token(), value.cast_signed(), mask);
     (packed.cast_unsigned(), count * 2)
 }
 

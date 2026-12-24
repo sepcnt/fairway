@@ -223,9 +223,9 @@ fn encode_tile(
     shifts: fearless_simd::u8x64<fearless_simd::Avx512>,
     alphabet: fearless_simd::u8x64<fearless_simd::Avx512>,
 ) -> fearless_simd::u8x64<fearless_simd::Avx512> {
-    use fearless_simd::{Avx512ByteWindows, prelude::*, u64x8};
+    use fearless_simd::{prelude::*, u64x8};
     let triples: u64x8<_> = bytes.swizzle_dyn(layout).bitcast();
-    alphabet.swizzle_dyn(triples.byte_windows(shifts) & 63u8)
+    alphabet.swizzle_dyn(fairway_simd::x86::byte_windows(triples.token(), triples, shifts) & 63u8)
 }
 
 // One lookup translates a 12-bit group into its two output bytes.

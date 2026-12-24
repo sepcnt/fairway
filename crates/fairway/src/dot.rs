@@ -247,7 +247,7 @@ pub fn bf16(a: &[Bf16], b: &[Bf16]) -> f32 {
     fairytile::select_simd!(
         s,
         avx512 => {
-            if let Some(bf) = fearless_simd::Avx512Bf16::new(s) {
+            if let Some(bf) = fairway_simd::Avx512Bf16::new(s) {
                 bf.vectorize(#[inline(always)] |token| bf16_native_vector(token, a, b))
             } else {
                 s.vectorize(#[inline(always)] || bf16_vector(s, a, b))
@@ -255,7 +255,7 @@ pub fn bf16(a: &[Bf16], b: &[Bf16]) -> f32 {
         },
         avx2 => s.vectorize(#[inline(always)] || bf16_vector(s, a, b)),
         neon => {
-            if let Some(bf) = fearless_simd::NeonBf16::new(s) {
+            if let Some(bf) = fairway_simd::NeonBf16::new(s) {
                 bf.vectorize(#[inline(always)] |token| bf16_neon_vector(token, a, b))
             } else {
                 s.vectorize(#[inline(always)] || bf16_vector(s, a, b))
@@ -295,7 +295,7 @@ pub(crate) fn bf16_vector<S: Simd>(s: S, a: &[Bf16], b: &[Bf16]) -> f32 {
 
 #[cfg(all(feature = "half", any(target_arch = "x86", target_arch = "x86_64")))]
 #[inline(always)]
-pub(crate) fn bf16_native_vector(token: fearless_simd::Avx512Bf16, a: &[Bf16], b: &[Bf16]) -> f32 {
+pub(crate) fn bf16_native_vector(token: fairway_simd::Avx512Bf16, a: &[Bf16], b: &[Bf16]) -> f32 {
     use fearless_simd::{f32x16, u16x32};
 
     accumulate_native_bf16::<_, u16x32<_>, f32x16<_>>(
@@ -309,7 +309,7 @@ pub(crate) fn bf16_native_vector(token: fearless_simd::Avx512Bf16, a: &[Bf16], b
 
 #[cfg(all(feature = "half", target_arch = "aarch64"))]
 #[inline(always)]
-pub(crate) fn bf16_neon_vector(token: fearless_simd::NeonBf16, a: &[Bf16], b: &[Bf16]) -> f32 {
+pub(crate) fn bf16_neon_vector(token: fairway_simd::NeonBf16, a: &[Bf16], b: &[Bf16]) -> f32 {
     use fearless_simd::{f32x4, u16x8};
 
     accumulate_native_bf16::<_, u16x8<_>, f32x4<_>>(

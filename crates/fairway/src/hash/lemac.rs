@@ -4,7 +4,7 @@ mod aes;
 
 use aes::{Mix, Rounds, Scalar};
 #[cfg(target_arch = "x86_64")]
-use fearless_simd::{AesPair, AesPairBlock};
+use fairway_simd::{AesPair, AesPairBlock};
 
 type Block = [u8; 16];
 type Delay = [Block; 4];
@@ -88,7 +88,7 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
             target_arch = "x86_64",
             all(target_arch = "aarch64", target_endian = "little")
         ))]
-        if let Some(aes) = fearless_simd::Aes::detect() {
+        if let Some(aes) = fairway_simd::Aes::detect() {
             #[cfg(target_arch = "x86_64")]
             if let Some(pair) = AesPair::detect() {
                 // Even one stripe benefits from the larger register file.
@@ -127,7 +127,7 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
     #[inline(always)]
     fn hash_pair<const WIDE: bool>(
         &self,
-        aes: fearless_simd::Aes,
+        aes: fairway_simd::Aes,
         pair: AesPair,
         prefix: Option<&Accumulator<S>>,
         nonce: Block,
@@ -292,7 +292,7 @@ impl<const S: usize> Accumulator<S> {
             target_arch = "x86_64",
             all(target_arch = "aarch64", target_endian = "little")
         ))]
-        if let Some(aes) = fearless_simd::Aes::detect() {
+        if let Some(aes) = fairway_simd::Aes::detect() {
             return aes.vectorize(
                 #[inline(always)]
                 |aes| self.absorb_with(aes, input),

@@ -1,6 +1,7 @@
 //! Safe two-ended compaction for wide keys. The reserved endpoint blocks
 //! ensure a full vector can be written to each side without clobbering input.
 
+use fairway_simd::{Native, Partition};
 use fairytile::CompressWindow;
 #[cfg(any(
     target_arch = "x86",
@@ -46,7 +47,7 @@ pub(in crate::sort) fn partition<const EQUAL_BAND: bool>(
     )
 }
 
-fn vectorize<S: Simd, Tail: NarrowBackend<S>, const EQUAL_BAND: bool>(
+fn vectorize<S: Native, Tail: NarrowBackend<S>, const EQUAL_BAND: bool>(
     s: S,
     keys: &mut [i64],
     pivot: i64,
@@ -116,7 +117,7 @@ fn store_batch<
 }
 
 #[inline(always)]
-fn store_saved<S: Simd, const DESC: bool, const EQUAL_BAND: bool>(
+fn store_saved<S: Native, const DESC: bool, const EQUAL_BAND: bool>(
     window: &mut CompressWindow,
     keys: &mut [i64],
     block: i64x4<S>,
@@ -145,7 +146,7 @@ fn load4<S: Simd>(s: S, block: &[i64; 4 * LANES]) -> [i64x4<S>; 4] {
 }
 
 #[inline(always)]
-fn split<S: Simd, Tail: NarrowBackend<S>, const DESC: bool, const EQUAL_BAND: bool>(
+fn split<S: Native, Tail: NarrowBackend<S>, const DESC: bool, const EQUAL_BAND: bool>(
     s: S,
     keys: &mut [i64],
     pivot: i64,
@@ -194,7 +195,7 @@ fn split<S: Simd, Tail: NarrowBackend<S>, const DESC: bool, const EQUAL_BAND: bo
 }
 
 #[inline(always)]
-fn split_opposite_pairs<S: Simd, Tail: NarrowBackend<S>>(
+fn split_opposite_pairs<S: Native, Tail: NarrowBackend<S>>(
     s: S,
     keys: &mut [i64],
     pivot: i64x4<S>,
@@ -218,7 +219,7 @@ fn split_opposite_pairs<S: Simd, Tail: NarrowBackend<S>>(
     window.write_left
 }
 
-trait NarrowBackend<S: Simd>: Sized {
+trait NarrowBackend<S: Native>: Sized {
     const STRICT_PIVOT: bool = false;
 
     #[inline(always)]
@@ -268,7 +269,7 @@ impl NarrowBackend<Avx2> for Avx2Tail {
         window.write_tail::<_, _, 4>(
             keys,
             #[inline(always)]
-            |part| s.load_i64x4_prefix(part),
+            |part| fairway_simd::x86::load_i64x4_prefix(s, part),
             #[inline(always)]
             |block, live, dst| {
                 if EQUAL_BAND {
@@ -276,7 +277,7 @@ impl NarrowBackend<Avx2> for Avx2Tail {
                     equal += (block.simd_eq(pivot).to_bitmask() & active).count_ones() as usize;
                 }
                 let on_left = left_mask::<_, _, DESC>(block, pivot, DESC && !EQUAL_BAND);
-                s.partition_i64x4_ends(block, on_left, live, dst)
+                fairway_simd::x86::partition_i64x4_ends(s, block, on_left, live, dst)
             },
         );
         equal
@@ -284,7 +285,7 @@ impl NarrowBackend<Avx2> for Avx2Tail {
 }
 
 #[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
-impl<S: Simd> NarrowBackend<S> for PortableTail {
+impl<S: Native> NarrowBackend<S> for PortableTail {
     #[inline(always)]
     fn drain<const DESC: bool, const EQUAL_BAND: bool>(
         window: &mut CompressWindow,
@@ -364,7 +365,7 @@ fn split_wide<const DESC: bool, const EQUAL_BAND: bool>(
                 batch,
                 p,
                 false,
-                |v, mask| v.token().partition_i64x8_permute(v, mask),
+                |v, mask| fairway_simd::x86::partition_i64x8_permute(v.token(), v, mask),
             );
         },
     );
@@ -400,7 +401,7 @@ fn drain_tail_wide<const DESC: bool, const EQUAL_BAND: bool>(
     window.write_tail::<_, _, 8>(
         keys,
         #[inline(always)]
-        |part| s.load_i64x8_prefix(part),
+        |part| fairway_simd::x86::load_i64x8_prefix(s, part),
         #[inline(always)]
         |block, live, dst| {
             if EQUAL_BAND {
@@ -412,7 +413,7 @@ fn drain_tail_wide<const DESC: bool, const EQUAL_BAND: bool>(
             } else {
                 block.simd_le(pivot)
             };
-            s.partition_i64x8_ends(block, on_left, live, dst)
+            fairway_simd::x86::partition_i64x8_ends(s, block, on_left, live, dst)
         },
     );
     equal
@@ -431,7 +432,7 @@ fn store_wide<const DESC: bool, const EQUAL_BAND: bool>(
     } else {
         block.simd_le(pivot)
     };
-    let (packed, left) = block.token().partition_i64x8_permute(block, on_left);
+    let (packed, left) = fairway_simd::x86::partition_i64x8_permute(block.token(), block, on_left);
     window.write_saved(keys, 8, left, &packed, <i64x8<Avx512>>::store_slice);
     if EQUAL_BAND {
         block.simd_eq(pivot).to_bitmask().count_ones() as usize
@@ -447,10 +448,10 @@ pub(in crate::sort) fn network_only(keys: &mut [i64], order: Order) -> bool {
     fairytile::select_simd!(
         s,
         avx512 => try_short_base_case(s, keys, order, |pair, desc| {
-            s.compare_exchange_i64_pair(pair, desc)
+            fairway_simd::x86::compare_exchange_i64_pair_avx512(s, pair, desc)
         }) || network_for::<_, i64x8<_>, CappedBaseCase64>(s, keys, order),
         avx2 => try_short_base_case(s, keys, order, |pair, desc| {
-            s.compare_exchange_i64_pair(pair, desc)
+            fairway_simd::x86::compare_exchange_i64_pair_avx2(s, pair, desc)
         }) || network_for::<_, i64x4<_>, CappedBaseCase64>(s, keys, order),
         portable => network_for::<_, i64x2<_>, GenericBaseCase>(s, keys, order),
         scalar => { let _ = (keys, order); false },
@@ -686,7 +687,7 @@ fn vector_order_at_level<const GROUP: u32, const SELECT: bool>(
         s,
         level = level,
         avx512 => {
-            if !try_short_base_case(s, keys, order, |pair, desc| s.compare_exchange_i64_pair(pair, desc)) {
+            if !try_short_base_case(s, keys, order, |pair, desc| fairway_simd::x86::compare_exchange_i64_pair_avx512(s, pair, desc)) {
                 s.vectorize(
                     #[inline(always)]
                     || {
@@ -705,7 +706,7 @@ fn vector_order_at_level<const GROUP: u32, const SELECT: bool>(
             true
         },
         avx2 => {
-            if !try_short_base_case(s, keys, order, |pair, desc| s.compare_exchange_i64_pair(pair, desc)) {
+            if !try_short_base_case(s, keys, order, |pair, desc| fairway_simd::x86::compare_exchange_i64_pair_avx2(s, pair, desc)) {
                 order_narrow::<_, i64x4<_>, Avx2Tail, CappedBaseCase64, GROUP>(s, keys, order, rank);
             }
             true
@@ -719,7 +720,7 @@ fn vector_order_at_level<const GROUP: u32, const SELECT: bool>(
 }
 
 fn order_narrow<
-    S: Simd,
+    S: Native,
     V: SimdBase<S, Element = i64>,
     Tail: NarrowBackend<S>,
     L: BaseCase<S, V>,
@@ -757,9 +758,11 @@ impl crate::sort::vqsort::partition::PartitionStore<Avx512, u64x8<Avx512>> for U
         mask: <u64x8<Avx512> as SimdBase<Avx512>>::Mask,
     ) -> (u64x8<Avx512>, usize) {
         // Signedness affects selection only; the existing permute moves bits.
-        let (packed, count) = block
-            .token()
-            .partition_i64x8_permute(block.bitcast::<i64x8<_>>(), mask);
+        let (packed, count) = fairway_simd::x86::partition_i64x8_permute(
+            block.token(),
+            block.bitcast::<i64x8<_>>(),
+            mask,
+        );
         (packed.bitcast(), count)
     }
 
@@ -775,7 +778,7 @@ impl crate::sort::vqsort::partition::PartitionStore<Avx512, u64x8<Avx512>> for U
             keys,
             #[inline(always)]
             |part| {
-                s.load_i64x8_prefix(bytemuck::cast_slice(part))
+                fairway_simd::x86::load_i64x8_prefix(s, bytemuck::cast_slice(part))
                     .bitcast::<u64x8<_>>()
             },
             #[inline(always)]
@@ -785,7 +788,8 @@ impl crate::sort::vqsort::partition::PartitionStore<Avx512, u64x8<Avx512>> for U
                 } else {
                     block.simd_le(pivot)
                 };
-                s.partition_i64x8_ends(
+                fairway_simd::x86::partition_i64x8_ends(
+                    s,
                     block.bitcast::<i64x8<_>>(),
                     selected,
                     live,

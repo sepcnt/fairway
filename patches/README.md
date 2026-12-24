@@ -13,25 +13,24 @@ The script takes an optional path to a clean upstream checkout. It applies
 [the queue](fearless-simd/) in filename order. The submodule then shows
 local edits by design. Save any other edits before changing revisions.
 
-## Review boundaries
+## Upstream proposals only
 
-- **00–05: independent proposals.** Each applies directly to the pinned
-  release. See [mini PR titles and bodies](PRs.md). Only 01 changes a
-  generated backend; its generator change is in the same patch.
-- **10–17: local extensions.** Exact stores, BF16, floating-point math,
-  carry-less multiply and AES. The paired AES operation needs 16. These
-  patches share export context in `lib.rs`; apply them in order.
-- **20–22: local native-width methods.** Signed multiply-high, bounded
-  gathers and lane permutations. Port to the generator and add backend
-  parity tests before proposing these upstream.
-- **30–31: local sorting support.** Keep the stable partition operation
-  separate from the specialized sort kernels. Neither is a mini PR.
+The four [proposals](PRs.md) apply independently. Keep the original numbers
+until each change is released or retired. 01 includes both the generator
+and its output. No downstream code depends on private generated fields.
+
+## Where new operations belong
+
+- Use public fearless_simd operations first. For register-only intrinsics,
+  prefer `kernel!` with a matching CPU token, as in [byte windows](../crates/fairway-simd/src/x86/windows.rs).
+- Keep downstream extensions in [fairway-simd](../crates/fairway-simd/src/).
+  Keep memory bounds and the corresponding unsafe operation together, as
+  in [partial loads and stores](../crates/fairway-simd/src/x86/prefix.rs).
+- Keep scheduling, algorithm selection and scalar fallbacks in Fairway or Fairytile.
 
 ## Updating
 
-Use a clean checkout of the pinned release for a proposal, not a checkout
-with the downstream queue applied. Regeneration overwrites the downstream
-edits in 20–22 and 30. For an independent proposal, e.g. 01:
+Use a clean checkout of the pinned release for a proposal. To verify 01:
 
 ```sh
 cd upstream/fearless_simd

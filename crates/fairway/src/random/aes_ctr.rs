@@ -6,7 +6,7 @@ const FIXED_SEED: [u64; 2] = [0x243f_6a88_85a3_08d3, 0x1319_8a2e_0370_7344];
 pub struct AesCtrEngine {
     keys: [[u8; 16]; ROUNDS + 1],
     #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-    hardware: Option<fearless_simd::Aes>,
+    hardware: Option<fairway_simd::Aes>,
 }
 
 impl AesCtrEngine {
@@ -28,7 +28,7 @@ impl AesCtrEngine {
         Self {
             keys,
             #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-            hardware: fearless_simd::Aes::detect(),
+            hardware: fairway_simd::Aes::detect(),
         }
     }
 

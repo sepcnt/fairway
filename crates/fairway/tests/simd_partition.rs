@@ -1,10 +1,11 @@
+use fairway_simd::Partition;
 use fearless_simd::{i32x4, i32x8, prelude::*};
 
-// Partition and compress share AVX2 controls, but only compress zeroes
+// Partition and compress preserve selected lanes, but only compress zeroes
 // the rejected suffix. Exercise every control row, including empty masks.
 #[test]
 fn partition_preserves_both_groups_and_compress_clears_the_tail() {
-    fn exercise<S: Simd>(s: S) {
+    fn exercise<S: fairway_simd::Native>(s: S) {
         macro_rules! check_lanes {
             ($vector:ident, $n:literal) => {
                 for bits in 0..1usize << $n {

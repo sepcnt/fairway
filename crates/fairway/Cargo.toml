@@ -15,6 +15,7 @@ original-btree-inspect = ["internal-inspect"]
 internal-inspect = []
 
 [dependencies]
+fairway-simd.workspace = true
 fairytile.workspace = true
 fearless_simd.workspace = true
 half = { workspace = true, optional = true }

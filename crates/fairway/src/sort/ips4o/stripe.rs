@@ -5,7 +5,9 @@
 use core::cmp::Ordering;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use fearless_simd::{QwordTable, WordTable, prelude::*};
+use fairway_simd::{Native, QwordTable, WordTable};
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use fearless_simd::prelude::*;
 
 use crate::sort::{K64V64, Key, Order};
 
@@ -938,7 +940,7 @@ fn classify_deep_i32_avx512<
 #[inline(always)]
 fn classify_simd<
     F: Fn(i64, i64) -> Ordering,
-    S: Simd,
+    S: Native,
     const BLOCK: usize,
     const EQUAL: bool,
     const LANES: usize,
@@ -984,7 +986,7 @@ fn classify_simd<
 fn classify_simd_depth<
     T: Copy + 'static,
     F: Fn(T, T) -> Ordering,
-    S: Simd,
+    S: Native,
     const BLOCK: usize,
     const EQUAL: bool,
     const LANES: usize,
@@ -1395,7 +1397,8 @@ fn classify_word_packets<
                         let used = phase.used[bucket];
                         let tails = &mut phase.tails;
                         let available = &mut tails[start + used..start + BLOCK];
-                        if let Some((written, _)) = s.compress_store_u32x16(
+                        if let Some((written, _)) = fairway_simd::x86::compress_store_u32x16(
+                            s,
                             payload,
                             mask,
                             bytemuck::cast_slice_mut::<f32, u32>(available),

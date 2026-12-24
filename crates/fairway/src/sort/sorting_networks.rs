@@ -179,7 +179,10 @@ pub(super) fn sort_i32x8_avx2<const DESC: bool>(s: Avx2, keys: &mut [i32]) {
             }
             let indices = i32x8::from_fn(s, |lane| lane as i32);
             let live = indices.simd_lt(i32x8::splat(s, tail.len() as i32));
-            live.select(s.load_i32x8_prefix(tail), i32x8::splat(s, padding))
+            live.select(
+                fairway_simd::x86::load_i32x8_zero(s, tail),
+                i32x8::splat(s, padding),
+            )
         },
         fairytile::register::store_n::<_, i32x8<_>>,
     );
@@ -193,9 +196,9 @@ pub(super) fn sort_i32x8_avx512<const DESC: bool>(s: Avx512, keys: &mut [i32]) {
         keys,
         if DESC { i32::MIN } else { i32::MAX },
         #[inline(always)]
-        |tail, padding| s.load_i32x8_prefix(tail, padding),
+        |tail, padding| fairway_simd::x86::load_i32x8_prefix(s, tail, padding),
         #[inline(always)]
-        |row, tail| s.store_i32x8_prefix(row, tail),
+        |row, tail| fairway_simd::x86::store_i32x8_prefix(s, row, tail),
     );
 }
 
@@ -208,7 +211,7 @@ pub(super) fn sort_i32x16_avx512<const DESC: bool>(s: Avx512, keys: &mut [i32]) 
         if DESC { i32::MIN } else { i32::MAX },
         #[inline(always)]
         |tail, padding| {
-            let row = s.load_i32x16_prefix(tail);
+            let row = fairway_simd::x86::load_i32x16_prefix(s, tail);
             let active = mask32x16::from_bitmask(s, (1u64 << tail.len()) - 1);
             active.select(row, i32x16::splat(s, padding))
         },

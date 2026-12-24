@@ -1,6 +1,6 @@
 ![Fairway](assets/fairway-logo.svg)
 
-Stable Safe Rust Port of Google’s [Highway](https://github.com/google/highway) with [fearless-simd](https://github.com/linebender/fearless_simd).
+Stable Rust Port of Google’s [Highway](https://github.com/google/highway) with [fearless-simd](https://github.com/linebender/fearless_simd).
 
 ## Build from a fresh checkout
 
@@ -10,7 +10,9 @@ bash patches/apply-fearless-simd.sh
 cargo test --locked
 ```
 
-Fairway uses [local extensions](patches/README.md) to fearless_simd 1.4.0.
+Fairway and Fairytile forbid unsafe code. The internal [fairway-simd](crates/fairway-simd/src/lib.rs)
+crate wraps platform instructions behind safe interfaces. The remaining
+[upstream proposals](patches/README.md) apply to fearless_simd 1.4.0.
 For Highway comparison benchmarks, also run
 `git submodule update --init upstream/highway`.
 

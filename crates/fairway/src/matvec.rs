@@ -206,7 +206,7 @@ product!(bf16, dot::Bf16, dot::Bf16, f32, |m, v, b, o| {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     macro_rules! native_or_widened {
         ($s:ident, $feature:ident, $dot:ident) => {
-            if let Some(native) = fearless_simd::$feature::new($s) {
+            if let Some(native) = fairway_simd::$feature::new($s) {
                 native.vectorize(
                     #[inline(always)]
                     |token| {
