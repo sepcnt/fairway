@@ -47,11 +47,17 @@ enum Lookup<'a> {
 
 impl Lookup<'_> {
     #[inline(always)]
-    fn decode<S: Simd, const W: usize>(&self, s: S, state: S::u32s, dst: &mut [u8; W]) -> S::u32s {
+    fn decode<S: Simd, const W: usize>(
+        &self,
+        s: S,
+        state: S::u32s,
+        index: S::u32s,
+        dst: &mut [u8; W],
+    ) -> S::u32s {
         let mask = S::u32s::splat(s, TOTAL - 1);
         let (codes, bias) = match self {
             Self::Dense(entries) => {
-                let codes = s.gather_word_table(*entries, state);
+                let codes = s.gather_word_table(*entries, index);
                 let mut symbols = [0u32; W];
                 (codes >> 24).store_slice(&mut symbols);
                 *dst = symbols.map(|x| x as u8);
@@ -74,7 +80,13 @@ impl Lookup<'_> {
 }
 
 #[inline(always)]
-fn renorm<S: Simd>(s: S, next: S::u32s, words: &mut &[u8], reverse: bool) -> S::u32s {
+fn renorm<S: Simd>(
+    s: S,
+    next: S::u32s,
+    index: &mut S::u32s,
+    words: &mut &[u8],
+    reverse: bool,
+) -> S::u32s {
     let width = S::u32s::LEN;
     let mask = next.simd_lt(S::u32s::splat(s, MIN_STATE));
     let bytes = if reverse {
@@ -93,7 +105,15 @@ fn renorm<S: Simd>(s: S, next: S::u32s, words: &mut &[u8], reverse: bool) -> S::
     } else {
         &words[advance..]
     };
-    mask.select(next << RENORM_BITS, next) | values.expand(mask)
+    if width == 16 {
+        // The gather needs only the low SCALE bits. Expanded words already
+        // contain those bits, so the next gather need not wait for the
+        // shift and merge that reconstruct the full state.
+        *index = values.expand_merge(mask, next);
+        mask.select((next << RENORM_BITS) | *index, next)
+    } else {
+        mask.select(next << RENORM_BITS, next) | values.expand(mask)
+    }
 }
 
 pub(super) fn decode<S: Simd, const N: usize, const W: usize>(
@@ -104,31 +124,33 @@ pub(super) fn decode<S: Simd, const N: usize, const W: usize>(
     const {
         assert!(N * W == LANES && W == S::u32s::LEN);
     }
-    let (model, payload, single) = parse_model(input)?;
-    let mut dense;
-    let split;
-    // A single gather per half pays off for wide packets. A single-symbol
-    // model has a sentinel slot that the split table cannot represent.
-    let table = if N == 2 || single.is_some() {
-        dense = [0; TOTAL as usize];
-        model.dense(single, &mut dense);
-        if N != 2 {
-            return decode_payload(payload, &dense, output);
-        }
-        Lookup::Dense(fearless_simd::WordTable::new(&dense)?)
-    } else {
-        split = SymbolTable::new(&model);
-        Lookup::Split(&split)
-    };
-    let (mut initial, words) = initial_states(payload)?;
-    let (groups, _) = output.as_chunks_mut::<LANES>();
-    let (consumed, words) = s.vectorize(
+    // Keep table selection inside the target-feature boundary so the
+    // packet loop specializes to one lookup strategy at compile time.
+    s.vectorize(
         #[inline(always)]
         || {
-            let mut words = words;
+            let (model, payload, single) = parse_model(input)?;
+            let mut dense;
+            let split;
+            // A single gather per half pays off for wide packets. A single-symbol
+            // model has a sentinel slot that the split table cannot represent.
+            let table = if N == 2 || single.is_some() {
+                dense = [0; TOTAL as usize];
+                model.dense(single, &mut dense);
+                if N != 2 {
+                    return decode_payload(payload, &dense, output);
+                }
+                Lookup::Dense(fearless_simd::WordTable::new(&dense)?)
+            } else {
+                split = SymbolTable::new(&model);
+                Lookup::Split(&split)
+            };
+            let (mut initial, mut words) = initial_states(payload)?;
+            let (groups, _) = output.as_chunks_mut::<LANES>();
             let initial_rows = initial.as_chunks::<W>().0;
             let mut states: [_; N] =
                 std::array::from_fn(|i| S::u32s::from_slice(s, &initial_rows[i]));
+            let mut indices = states;
             let mut consumed = 0;
             for group in groups {
                 if words.len() < LANES * 2 {
@@ -136,22 +158,21 @@ pub(super) fn decode<S: Simd, const N: usize, const W: usize>(
                 }
                 let dst = group.as_chunks_mut::<W>().0;
                 for i in 0..N {
-                    states[i] = table.decode(s, states[i], &mut dst[i]);
+                    states[i] = table.decode(s, states[i], indices[i], &mut dst[i]);
                 }
                 for (i, state) in states.iter_mut().enumerate() {
-                    *state = renorm(s, *state, &mut words, i >= N / 2);
+                    *state = renorm(s, *state, &mut indices[i], &mut words, i >= N / 2);
                 }
                 consumed += LANES;
             }
             for (state, dst) in states.iter().zip(initial.as_chunks_mut::<W>().0) {
                 state.store_slice(dst);
             }
-            (consumed, words)
+            let entry = |slot| match table {
+                Lookup::Dense(entries) => entries.word(slot),
+                Lookup::Split(table) => table.entry(slot),
+            };
+            decode_remaining(entry, &mut initial, words, &mut output[consumed..])
         },
-    );
-    let entry = |slot| match table {
-        Lookup::Dense(entries) => entries.word(slot),
-        Lookup::Split(table) => table.entry(slot),
-    };
-    decode_remaining(entry, &mut initial, words, &mut output[consumed..])
+    )
 }
