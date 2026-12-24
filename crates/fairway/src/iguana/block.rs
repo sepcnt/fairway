@@ -505,11 +505,26 @@ fn fast_short(
     pos: &mut usize,
     distance: &mut usize,
 ) -> Option<()> {
-    let literal_len = usize::from(token & 7);
-    let match_len = usize::from((token >> 3) & 15);
-    if token < 32 || token == 128 || literal_len == 7 || match_len == 15 {
+    // Zero sends extended lengths, long offsets, and the reserved 0x80
+    // token to the general decoder. All other tokens advance by 1..=20.
+    const ADVANCE: [u8; 256] = {
+        let mut table = [0; 256];
+        let mut t = 32;
+        while t < 256 {
+            let lit = t & 7;
+            let len = (t >> 3) & 15;
+            if lit != 7 && len != 15 {
+                table[t] = (lit + len) as u8;
+            }
+            t += 1;
+        }
+        table
+    };
+    let advance = ADVANCE[token as usize];
+    if advance == 0 {
         return None;
     }
+    let literal_len = usize::from(token & 7);
     let literal = *literals.first_chunk::<8>()?;
     let (next_distance, next_off16) = if token & 128 == 0 {
         let (bytes, tail) = off16.split_first_chunk::<2>()?;
@@ -528,7 +543,7 @@ fn fast_short(
     *literals = &literals[literal_len..];
     *off16 = next_off16;
     *distance = next_distance;
-    *pos += literal_len + match_len;
+    *pos += usize::from(advance);
     Some(())
 }
 
@@ -595,7 +610,35 @@ fn copy_match(output: &mut [u8], pos: &mut usize, distance: usize, mut len: usiz
 
 #[cfg(test)]
 mod tests {
-    use super::copy_match;
+    use super::{copy_match, fast_short};
+
+    #[test]
+    fn short_token_dispatch_preserves_stream_positions() {
+        for token in 0..=u8::MAX {
+            let mut output = [0; 96];
+            let mut pos = 64;
+            let mut distance = 48;
+            let mut offsets = &[32, 0][..];
+            let mut literals = &[1; 8][..];
+            let handled = fast_short(
+                token,
+                &mut offsets,
+                &mut literals,
+                &mut output,
+                &mut pos,
+                &mut distance,
+            );
+            let lit = usize::from(token & 7);
+            let len = usize::from((token >> 3) & 15);
+            let short = token >= 32 && token != 128 && lit < 7 && len < 15;
+            let fresh = short && token < 128;
+            assert_eq!(handled.is_some(), short, "token {token:#x}");
+            assert_eq!(pos, if short { 64 + lit + len } else { 64 });
+            assert_eq!(literals.len(), if short { 8 - lit } else { 8 });
+            assert_eq!(offsets.len(), if fresh { 0 } else { 2 });
+            assert_eq!(distance, if fresh { 32 } else { 48 });
+        }
+    }
 
     #[test]
     fn overlapping_matches_repeat_the_original_period() {

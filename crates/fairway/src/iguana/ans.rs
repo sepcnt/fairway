@@ -1,5 +1,13 @@
 //! Iguana ANS32 frequency model and dense decoding table.
 
+#[cfg(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+mod packet;
+
 const SCALE: u32 = 12;
 const TOTAL: u32 = 1 << SCALE;
 const ALPHABET: usize = 256;
@@ -168,50 +176,6 @@ impl Model {
     }
 }
 
-#[cfg(any(
-    target_arch = "x86",
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128"),
-))]
-struct SymbolTable {
-    slots: [u8; TOTAL as usize],
-    freq_cum: [u32; ALPHABET],
-}
-
-#[cfg(any(
-    target_arch = "x86",
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128"),
-))]
-impl SymbolTable {
-    fn new(model: &Model) -> Self {
-        let mut table = Self {
-            slots: [0; TOTAL as usize],
-            freq_cum: [0; ALPHABET],
-        };
-        let mut start = 0;
-        for (symbol, &frequency) in model.frequency.iter().enumerate() {
-            if frequency != 0 {
-                let end = start + frequency as usize;
-                table.slots[start..end].fill(symbol as u8);
-                table.freq_cum[symbol] = (start as u32) << 16 | frequency;
-                start = end;
-            }
-        }
-        table
-    }
-
-    #[inline]
-    fn entry(&self, slot: u32) -> u32 {
-        let symbol = self.slots[slot as usize];
-        let code = self.freq_cum[symbol as usize];
-        let bias = slot - (code >> 16);
-        (u32::from(symbol) << 24) | bias << SCALE | (code & (TOTAL - 1))
-    }
-}
-
 const LANES: usize = 32;
 const HALF: usize = LANES / 2;
 const STATE_BYTES: usize = HALF * size_of::<u32>();
@@ -364,10 +328,9 @@ pub fn decode(input: &[u8], output: &mut [u8]) -> Option<()> {
 pub fn decode_simd(input: &[u8], output: &mut [u8]) -> Option<()> {
     fairytile::select_simd!(
         s,
-        avx512 => decode_avx512(s, input, output),
-        avx2 => decode_avx2(s, input, output),
-        neon => decode_neon(s, input, output),
-        wasm => decode_wasm(s, input, output),
+        avx512 => packet::decode::<_, 2, 16>(s, input, output),
+        avx2 => packet::decode::<_, 4, 8>(s, input, output),
+        portable => packet::decode::<_, 8, 4>(s, input, output),
         scalar => decode(input, output),
     )
 }
@@ -494,137 +457,3 @@ fn decode_window(
     }
     (head * 2, tail * 2)
 }
-
-#[cfg(any(
-    target_arch = "x86",
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128"),
-))]
-macro_rules! simd_decoder {
-    ($name:ident, $token:ident, $vector:ident, $width:literal, $vectors:tt) => {
-        fn $name(
-            s: fearless_simd::$token,
-            input: &[u8],
-            output: &mut [u8],
-        ) -> Option<()> {
-            use fearless_simd::{prelude::*, $vector};
-            let (model, payload, single) = parse_model(input)?;
-            // At one vector per half, a single gather replaces two dependent
-            // lookups. Narrower vectors favor the smaller split table.
-            enum Lookup<'a> {
-                Dense(fearless_simd::WordTable<'a>),
-                Split(&'a SymbolTable),
-            }
-            let mut dense;
-            let split;
-            let table = if $width == HALF || single.is_some() {
-                dense = [0; TOTAL as usize];
-                model.dense(single, &mut dense);
-                // The last slot of a single-symbol model has a distinct
-                // frequency and cannot use the split representation.
-                if $width != HALF {
-                    return decode_payload(payload, &dense, output);
-                }
-                Lookup::Dense(fearless_simd::WordTable::new(&dense)?)
-            } else {
-                split = SymbolTable::new(&model);
-                Lookup::Split(&split)
-            };
-            let (mut initial, words) = initial_states(payload)?;
-            let (groups, _) = output.as_chunks_mut::<LANES>();
-            let (consumed, words) = s.vectorize(
-                #[inline(always)]
-                || {
-                    let mut words = words;
-                    const WIDTH: usize = $width;
-                    const VECTORS: usize = $vectors;
-                    let (initial_vectors, _) = initial.as_chunks::<WIDTH>();
-                    let mut states: [_; VECTORS] =
-                        std::array::from_fn(|i| $vector::load_array_ref(s, &initial_vectors[i]));
-                    let mask12 = $vector::splat(s, TOTAL - 1);
-                    let minimum = $vector::splat(s, MIN_STATE);
-                    let mut consumed = 0;
-                    macro_rules! renorm {
-                        ($index:expr) => {{
-                            const REVERSE: bool = $index >= VECTORS / 2;
-                            let next = states[$index];
-                            let mask = next.simd_lt(minimum);
-                            let bytes = if REVERSE {
-                                &words[words.len() - WIDTH * 2..]
-                            } else {
-                                &words[..WIDTH * 2]
-                            };
-                            let (pairs, _) = bytes.as_chunks::<2>();
-                            let values = $vector::load_array(s, std::array::from_fn(|i| {
-                                let i = if REVERSE { WIDTH - 1 - i } else { i };
-                                u32::from(u16::from_le_bytes(pairs[i]))
-                            }));
-                            states[$index] = mask.select((next << RENORM_BITS) | values.expand(mask), next);
-                            let advance = mask.to_bitmask().count_ones() as usize * 2;
-                            words = if REVERSE { &words[..words.len() - advance] } else { &words[advance..] };
-                        }};
-                    }
-
-                    for group in groups {
-                        if words.len() < LANES * 2 {
-                            break;
-                        }
-                        let (destinations, _) = group.as_chunks_mut::<WIDTH>();
-                        macro_rules! decode_vector {
-                            ($index:expr) => {{
-                                let state = &mut states[$index];
-                                let dst = &mut destinations[$index];
-                                match table {
-                                    Lookup::Dense(entries) => {
-                                        let codes = s.gather_word_table(entries, *state);
-                                        let mut bytes = [0; WIDTH];
-                                        (codes >> 24).store_array(&mut bytes);
-                                        *dst = bytes.map(|v| v as u8);
-                                        *state = (codes & mask12) * (*state >> SCALE)
-                                            + ((codes >> SCALE) & mask12);
-                                    }
-                                    Lookup::Split(table) => {
-                                        let slot = *state & mask12;
-                                        let mut slots = [0u32; WIDTH];
-                                        slot.store_array(&mut slots);
-                                        let codes = std::array::from_fn(|lane| {
-                                            let symbol = table.slots[(slots[lane] & (TOTAL - 1)) as usize];
-                                            dst[lane] = symbol;
-                                            table.freq_cum[symbol as usize]
-                                        });
-                                        let codes = $vector::load_array(s, codes);
-                                        *state = (codes & mask12) * (*state >> SCALE) + (slot - (codes >> 16));
-                                    }
-                                }
-                            }};
-                        }
-                        fairytile::unroll!($vectors, decode_vector!);
-                        fairytile::unroll!($vectors, renorm!);
-                        consumed += LANES;
-                    }
-                    let (final_vectors, _) = initial.as_chunks_mut::<WIDTH>();
-                    for (state, target) in states.into_iter().zip(final_vectors) {
-                        state.store_array(target);
-                    }
-                    (consumed, words)
-                },
-            );
-            let entry = |slot| match table {
-                Lookup::Dense(entries) => entries.word(slot),
-                Lookup::Split(table) => table.entry(slot),
-            };
-            decode_remaining(entry, &mut initial, words, &mut output[consumed..])
-        }
-    };
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-simd_decoder!(decode_avx512, Avx512, u32x16, 16, 2);
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-simd_decoder!(decode_avx2, Avx2, u32x8, 8, 4);
-
-#[cfg(target_arch = "aarch64")]
-simd_decoder!(decode_neon, Neon, u32x4, 4, 8);
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-simd_decoder!(decode_wasm, WasmSimd128, u32x4, 4, 8);
