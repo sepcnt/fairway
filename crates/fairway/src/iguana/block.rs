@@ -547,9 +547,8 @@ fn fast_short(
     Some(())
 }
 
-// The stock interior path copies a fixed eight-byte window for short
-// literal runs. Only advance by the actual run; later output overwrites
-// the extra bytes. The checked tail writes the exact claimed extent.
+// Interior runs can copy a whole window, advancing only by the decoded
+// length. Near either end the exact copy below handles the tail.
 #[inline]
 fn append_literals(
     output: &mut [u8],
@@ -560,6 +559,15 @@ fn append_literals(
     if length < 7
         && let Some(src) = literals.first_chunk::<8>()
         && let Some(dst) = output.get_mut(*pos..)?.first_chunk_mut::<8>()
+    {
+        *dst = *src;
+        *literals = &literals[length..];
+        *pos += length;
+        return Some(());
+    }
+    if length <= 16
+        && let Some(src) = literals.first_chunk::<16>()
+        && let Some(dst) = output.get_mut(*pos..)?.first_chunk_mut::<16>()
     {
         *dst = *src;
         *literals = &literals[length..];
@@ -610,7 +618,23 @@ fn copy_match(output: &mut [u8], pos: &mut usize, distance: usize, mut len: usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_match, fast_short};
+    use super::{append_literals, copy_match, fast_short};
+
+    #[test]
+    fn literal_windows_advance_by_the_run_not_the_copy_width() {
+        let source = std::array::from_fn::<_, 32, _>(|i| i as u8);
+        for len in [6, 7, 8, 9, 15, 16, 17] {
+            for (available, space) in [(32, 32), (len, 32), (32, len)] {
+                let mut output = [0xff; 34];
+                let mut pos = 1;
+                let mut literals = &source[..available];
+                append_literals(&mut output[..space + 1], &mut pos, &mut literals, len).unwrap();
+                assert_eq!(&output[1..pos], &source[..len]);
+                assert_eq!(literals, &source[len..available]);
+                assert_eq!(output[space + 1], 0xff);
+            }
+        }
+    }
 
     #[test]
     fn short_token_dispatch_preserves_stream_positions() {
