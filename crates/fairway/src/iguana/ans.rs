@@ -402,7 +402,6 @@ fn decode_remaining(
 ) -> Option<()> {
     let (groups, tail) = output.as_chunks_mut::<LANES>();
     for group in groups {
-        decode_symbols(&entry_at, states, group);
         // A complete front and back window proves every possible word read
         // for these 32 lanes. Cursor checks then belong to the tail only.
         if words.len() >= LANES * 2 {
@@ -410,9 +409,17 @@ fn decode_remaining(
             let (_, reverse) = rest.split_last_chunk::<{ HALF * 2 }>()?;
             let (front_states, rest) = states.split_first_chunk_mut::<HALF>()?;
             let back_states: &mut [u32; HALF] = rest.try_into().ok()?;
-            let (head, end) = renorm_windows(front_states, back_states, forward, reverse);
+            let (head, end) = decode_window(
+                &entry_at,
+                group,
+                front_states,
+                back_states,
+                forward,
+                reverse,
+            );
             words = &words[head..words.len() - end];
         } else {
+            decode_symbols(&entry_at, states, group);
             for (lane, state) in states.iter_mut().enumerate() {
                 if *state < MIN_STATE {
                     let bits = if lane < HALF {
@@ -436,16 +443,23 @@ fn decode_remaining(
 #[inline]
 fn decode_symbols(entry_at: &impl Fn(u32) -> u32, states: &mut [u32; LANES], output: &mut [u8]) {
     for (byte, state) in output.iter_mut().zip(states) {
-        let entry = entry_at(*state & (TOTAL - 1));
-        let frequency = entry & (TOTAL - 1);
-        let bias = (entry >> SCALE) & (TOTAL - 1);
-        *byte = (entry >> 24) as u8;
-        *state = frequency * (*state >> SCALE) + bias;
+        *byte = decode_symbol(entry_at, state);
     }
 }
 
-#[inline]
-fn renorm_windows(
+#[inline(always)]
+fn decode_symbol(entry_at: &impl Fn(u32) -> u32, state: &mut u32) -> u8 {
+    let entry = entry_at(*state & (TOTAL - 1));
+    let frequency = entry & (TOTAL - 1);
+    let bias = (entry >> SCALE) & (TOTAL - 1);
+    *state = frequency * (*state >> SCALE) + bias;
+    (entry >> 24) as u8
+}
+
+#[inline(always)]
+fn decode_window(
+    entry_at: &impl Fn(u32) -> u32,
+    group: &mut [u8; LANES],
     front_states: &mut [u32; HALF],
     back_states: &mut [u32; HALF],
     front_bytes: &[u8; HALF * 2],
@@ -456,7 +470,11 @@ fn renorm_windows(
     let (mut head, mut tail) = (0, 0);
     // Interleave the two independent word cursors. Within each half,
     // the lane order and the sequence of consumed words are unchanged.
-    for (front, back) in front_states.iter_mut().zip(back_states) {
+    for i in 0..HALF {
+        let front = &mut front_states[i];
+        let back = &mut back_states[i];
+        group[i] = decode_symbol(entry_at, front);
+        group[i + HALF] = decode_symbol(entry_at, back);
         let front_word = u32::from(u16::from_le_bytes(front_words[head]));
         let back_word = u32::from(u16::from_le_bytes(back_words[HALF - 1 - tail]));
         let need_front = *front < MIN_STATE;

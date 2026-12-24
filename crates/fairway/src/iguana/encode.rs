@@ -247,6 +247,7 @@ impl Matcher<'_> {
         insert(&mut self.chains[bucket], pos, tag);
     }
 
+    #[inline(always)]
     fn chain_match(
         &self,
         entries: [u32; 4],
