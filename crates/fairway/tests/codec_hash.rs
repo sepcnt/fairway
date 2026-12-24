@@ -44,3 +44,31 @@ fn iguana_repeated_offsets_round_trip_across_chunks() {
         assert_eq!(output, input);
     }
 }
+
+#[test]
+fn iguana_parallel_chunks_preserve_order_and_reuse_workspace() {
+    const CHUNK: usize = 256 << 10;
+    let data: Vec<_> = (0..4 * CHUNK + 197)
+        .map(|i| ((i / CHUNK) * 17 + i % 113) as u8)
+        .collect();
+    let mut serial = iguana::EncodeWorkspace::default();
+    let mut pool = iguana::Workspace::new(3).unwrap();
+    pool.reserve(data.len()).unwrap();
+    let mut reference = vec![0; iguana::max_compressed_size(data.len()).unwrap()];
+    let mut encoded = vec![0; reference.len()];
+    let mut decoded = vec![0; data.len()];
+    for n in [data.len(), CHUNK + 1, CHUNK, 3 * CHUNK] {
+        let input = &data[..n];
+        let len = iguana::compress_scalar(input, &mut reference, &mut serial).unwrap();
+        let enc = pool.encoder().unwrap();
+        assert_eq!(enc.compress(input, &mut encoded), Some(len));
+        assert_eq!(encoded[..len], reference[..len]);
+        let dec = pool.decoder().unwrap();
+        let stream = &encoded[..len];
+        assert_eq!(dec.decompress(stream, &mut decoded), Some(n));
+        assert_eq!(&decoded[..n], input);
+        decoded[..n].fill(0);
+        assert_eq!(dec.decompress_scalar(stream, &mut decoded), Some(n));
+        assert_eq!(&decoded[..n], input);
+    }
+}

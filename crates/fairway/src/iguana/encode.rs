@@ -1,7 +1,5 @@
 //! Serial chunk encoder for the Iguana block format.
 
-use std::sync::Mutex;
-
 use super::{CHUNK, ans, max_compressed_size};
 
 const CHAIN_BITS: u32 = 15;
@@ -524,7 +522,7 @@ impl Default for EncodedChunk {
 /// Chunk-parallel Iguana encoder with a fixed, reusable worker pool.
 pub struct ParallelEncoder {
     pool: rayon::ThreadPool,
-    workers: Vec<Mutex<EncodeWorkspace>>,
+    workers: Vec<EncodeWorkspace>,
     chunks: Vec<EncodedChunk>,
 }
 
@@ -535,14 +533,12 @@ impl ParallelEncoder {
             return None;
         }
         let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(workers)
+            .num_threads((workers - 1).max(1))
             .build()
             .ok()?;
         Some(Self {
             pool,
-            workers: (0..workers)
-                .map(|_| Mutex::new(EncodeWorkspace::default()))
-                .collect(),
+            workers: (0..workers).map(|_| EncodeWorkspace::default()).collect(),
             chunks: Vec::new(),
         })
     }
@@ -551,7 +547,7 @@ impl ParallelEncoder {
     pub(super) fn capacity(&self) -> usize {
         self.workers
             .iter()
-            .map(|ws| ws.lock().map_or(0, |ws| ws.capacity()))
+            .map(EncodeWorkspace::capacity)
             .sum::<usize>()
             + self.chunks.capacity() * size_of::<EncodedChunk>()
             + self
@@ -576,7 +572,7 @@ impl ParallelEncoder {
     pub fn reserve(&mut self, size: usize) -> Option<()> {
         max_compressed_size(size)?;
         if size <= CHUNK || self.workers.len() == 1 {
-            return self.workers[0].get_mut().ok()?.reserve(size);
+            return self.workers[0].reserve(size);
         }
         let count = size.div_ceil(CHUNK);
         if count > self.chunks.len() {
@@ -593,42 +589,34 @@ impl ParallelEncoder {
             }
         }
         for ws in &mut self.workers {
-            ws.get_mut().ok()?.reserve(size.min(CHUNK))?;
+            ws.reserve(size.min(CHUNK))?;
         }
         Some(())
     }
 
     /// Encode with independent chunks, concatenating the results in input order.
     pub fn compress(&mut self, input: &[u8], output: &mut [u8]) -> Option<usize> {
-        use rayon::prelude::*;
-
         let count = input.len().div_ceil(CHUNK);
         if count <= 1 || self.workers.len() == 1 {
-            return compress_scalar(input, output, self.workers[0].get_mut().ok()?);
+            return compress_scalar(input, output, &mut self.workers[0]);
         }
         self.reserve(input.len())?;
         let chunks = &mut self.chunks[..count];
-        // Each chunk is stealable; the executing worker reuses its own scratch.
-        // Output slots remain disjoint and in input order.
-        let workers = &self.workers;
-        self.pool.install(|| {
-            chunks
-                .par_iter_mut()
-                .zip(input.par_chunks(CHUNK))
-                .enumerate()
-                .try_for_each(|(chunk, (slot, input))| {
-                    let worker = rayon::current_thread_index()?;
-                    let mut ws = workers[worker].lock().ok()?;
-                    ws.control.clear();
-                    slot.payload_size =
-                        encode_chunk(input, &mut slot.payload, &mut ws, chunk + 1 == count)?;
-                    slot.control_size = ws.control.len();
-                    slot.control
-                        .get_mut(..slot.control_size)?
-                        .copy_from_slice(&ws.control);
-                    Some(())
-                })
-        })?;
+        let active = count.min(self.workers.len());
+        super::run_chunks(
+            &self.pool,
+            &mut self.workers[..active],
+            chunks.iter_mut().zip(input.chunks(CHUNK)).enumerate(),
+            |ws, (chunk, (slot, input))| {
+                ws.control.clear();
+                slot.payload_size = encode_chunk(input, &mut slot.payload, ws, chunk + 1 == count)?;
+                slot.control_size = ws.control.len();
+                slot.control
+                    .get_mut(..slot.control_size)?
+                    .copy_from_slice(&ws.control);
+                Some(())
+            },
+        )?;
 
         let mut cursor = 0;
         for slot in &*chunks {
@@ -639,7 +627,7 @@ impl ParallelEncoder {
                 .copy_from_slice(bytes);
             cursor += bytes.len();
         }
-        let header = &mut self.workers[0].get_mut().ok()?.control;
+        let header = &mut self.workers[0].control;
         header.clear();
         emit_control(header, input.len());
         let header_len = header.len();

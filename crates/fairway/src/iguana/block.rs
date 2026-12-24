@@ -1,6 +1,6 @@
 //! Framing and execution of Iguana container commands.
 
-use std::{ops::Range, sync::Mutex};
+use std::ops::Range;
 
 use super::{CHUNK, ans};
 
@@ -300,7 +300,7 @@ fn decompress_serial<S: DecodeScratch + ?Sized>(
 /// Reusable worker pool and scratch for decoding independently framed chunks.
 pub struct ParallelDecoder {
     pool: rayon::ThreadPool,
-    scratch: Vec<Mutex<Vec<u8>>>,
+    scratch: Vec<Vec<u8>>,
     commands: Vec<Command>,
     reserved_parallel: bool,
 }
@@ -312,22 +312,19 @@ impl ParallelDecoder {
             return None;
         }
         let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(workers)
+            .num_threads((workers - 1).max(1))
             .build()
             .ok()?;
         Some(Self {
             pool,
-            scratch: (0..workers).map(|_| Mutex::new(Vec::new())).collect(),
+            scratch: vec![Vec::new(); workers],
             commands: Vec::new(),
             reserved_parallel: false,
         })
     }
 
     pub(super) fn capacity(&self) -> usize {
-        self.scratch
-            .iter()
-            .map(|scratch| scratch.lock().map_or(0, |v| v.capacity()))
-            .sum::<usize>()
+        self.scratch.iter().map(Vec::capacity).sum::<usize>()
             + self.commands.capacity() * size_of::<Command>()
     }
 
@@ -346,7 +343,7 @@ impl ParallelDecoder {
     pub fn reserve(&mut self, size: usize) -> Option<()> {
         max_compressed_size(size)?;
         let count = size.div_ceil(CHUNK);
-        grow_scratch(self.scratch[0].get_mut().ok()?, WORKER_SCRATCH)?;
+        grow_scratch(&mut self.scratch[0], WORKER_SCRATCH)?;
         if count > 1 && self.scratch.len() > 1 {
             self.commands
                 .try_reserve_exact(count.saturating_sub(self.commands.len()))
@@ -359,7 +356,7 @@ impl ParallelDecoder {
 
     fn reserve_worker_scratch(&mut self, active: usize, needed: usize) -> Option<()> {
         for scratch in &mut self.scratch[..active] {
-            grow_scratch(scratch.get_mut().ok()?, needed)?;
+            grow_scratch(scratch, needed)?;
         }
         Some(())
     }
@@ -380,8 +377,6 @@ impl ParallelDecoder {
         output: &mut [u8],
         decode_entropy: EntropyDecoder,
     ) -> Option<usize> {
-        use rayon::prelude::*;
-
         let mut remaining = input;
         let total = header(&mut remaining)?;
         let output = output.get_mut(..total)?;
@@ -405,15 +400,10 @@ impl ParallelDecoder {
             None
         };
         let Some(needed) = needed else {
-            return decompress_serial(
-                input,
-                output,
-                self.scratch[0].get_mut().ok()?,
-                decode_entropy,
-            );
+            return decompress_serial(input, output, &mut self.scratch[0], decode_entropy);
         };
         if self.reserved_parallel && needed > CHUNK_SCRATCH {
-            let scratch = self.scratch[0].get_mut().ok()?;
+            let scratch = &mut self.scratch[0];
             // Keep the same chunk boundaries even when sharing the large
             // arena. Later commands must not read history from earlier chunks.
             for (dst, command) in output.chunks_mut(CHUNK).zip(&self.commands) {
@@ -421,23 +411,14 @@ impl ParallelDecoder {
             }
             return Some(total);
         }
-        // In the parallel case every pool member can steal every chunk.
         self.reserve_worker_scratch(self.scratch.len(), needed)?;
-
-        let scratch = &self.scratch;
-        self.pool.install(|| {
-            output
-                .par_chunks_mut(CHUNK)
-                .zip(&self.commands)
-                .with_max_len(1)
-                .try_for_each(|(dst, command)| {
-                    // A Rayon worker executes a chunk to completion before
-                    // reusing its scratch. No scratch travels with stolen work.
-                    let worker = rayon::current_thread_index()?;
-                    let mut scratch = scratch.get(worker)?.lock().ok()?;
-                    command.decode_chunk(input, dst, &mut scratch, decode_entropy)
-                })
-        })?;
+        let active = count.min(self.scratch.len());
+        super::run_chunks(
+            &self.pool,
+            &mut self.scratch[..active],
+            output.chunks_mut(CHUNK).zip(&self.commands),
+            |scratch, (dst, command)| command.decode_chunk(input, dst, scratch, decode_entropy),
+        )?;
         Some(total)
     }
 

@@ -67,3 +67,30 @@ impl Workspace {
         self.decoder.as_mut()
     }
 }
+
+// The calling thread is one of the requested workers. Only handing out the
+// next disjoint chunk is serialized; each worker owns its scratch throughout.
+fn run_chunks<W: Send, I: Iterator + Send>(
+    pool: &rayon::ThreadPool,
+    workers: &mut [W],
+    chunks: I,
+    process: impl Fn(&mut W, I::Item) -> Option<()> + Sync,
+) -> Option<()> {
+    let pending = std::sync::Mutex::new(Some(chunks));
+    let drain = |worker: &mut W| loop {
+        let next = pending.lock().unwrap().as_mut().and_then(Iterator::next);
+        let Some(chunk) = next else { break };
+        if process(worker, chunk).is_none() {
+            *pending.lock().unwrap() = None;
+            break;
+        }
+    };
+    let (caller, helpers) = workers.split_first_mut()?;
+    pool.in_place_scope(|scope| {
+        for helper in helpers {
+            scope.spawn(|_| drain(helper));
+        }
+        drain(caller);
+    });
+    pending.into_inner().unwrap().map(|_| ())
+}
