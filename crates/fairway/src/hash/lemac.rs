@@ -86,7 +86,35 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
             }
             return aes.vectorize(
                 #[inline(always)]
-                |aes| Accumulator::finish(aes, self, &self.init, None, nonce, input),
+                |aes| {
+                    // Two independent stripes fit the 32 AArch64 vector registers.
+                    // One pass saves a second read of large buffers; short inputs
+                    // are cheaper without the intermediate state handoff.
+                    if cfg!(target_arch = "aarch64") && S == 2 && input.len() >= 32 * 1024 {
+                        let mut state = self.initial();
+                        let (steps, tail) = input.as_chunks::<{ Accumulator::<2>::STEP_BYTES }>();
+                        let mut a = state.stripe(aes, 0);
+                        let mut b = state.stripe(aes, 1);
+                        for step in steps {
+                            let blocks = step.as_chunks::<16>().0;
+                            a.step(aes, Accumulator::<2>::load_step(aes, 0, blocks));
+                            b.step(aes, Accumulator::<2>::load_step(aes, 1, blocks));
+                        }
+                        for (s, stripe) in [a, b].into_iter().enumerate() {
+                            state.words[s] = stripe.words.map(|word| aes.bytes(word));
+                            state.delay[s] = stripe.delay.map(|word| aes.bytes(word));
+                        }
+                        return Accumulator::finish(
+                            aes,
+                            self,
+                            &state.words,
+                            Some(&state.delay),
+                            nonce,
+                            tail,
+                        );
+                    }
+                    Accumulator::finish(aes, self, &self.init, None, nonce, input)
+                },
             );
         }
         self.hash_scalar(nonce, input)
