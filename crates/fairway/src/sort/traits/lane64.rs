@@ -206,9 +206,9 @@ fn split_opposite_pairs<S: Simd, Tail: NarrowBackend<S>>(
         |block| load4(s, block),
         #[inline(always)]
         |window, keys, batch| {
-            store_batch::<_, _, BANK, true, false>(
-                window, keys, batch, pivot, true, |v, mask| v.partition(mask),
-            );
+            store_batch::<_, _, BANK, true, false>(window, keys, batch, pivot, true, |v, mask| {
+                v.partition(mask)
+            });
         },
     );
     Tail::drain::<true, false>(&mut window, keys, pivot, scalar_pivot);
@@ -348,9 +348,13 @@ fn split_wide<const DESC: bool, const EQUAL_BAND: bool>(
 ) -> (usize, usize) {
     const BLOCK: usize = 4 * 8;
     let p = i64x8::splat(s, pivot);
+    // On large descending raw partitions, warm the selected input stream
+    // while the two output banks are still being committed.
+    let prefetch = DESC && !EQUAL_BAND && keys.len() >= 16_384;
     let mut equal = 0;
-    let (mut window, first, last) = CompressWindow::refill_banks::<_, _, BLOCK>(
+    let (mut window, first, last) = CompressWindow::refill_banks_with_prefetch::<_, _, BLOCK>(
         keys,
+        prefetch,
         |block| load4_wide(s, block),
         #[inline(always)]
         |window, keys, batch| {

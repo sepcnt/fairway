@@ -5,8 +5,7 @@
 use core::cmp::Ordering;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use fearless_simd::WordTable;
-use fearless_simd::{QwordTable, prelude::*};
+use fearless_simd::{QwordTable, WordTable, prelude::*};
 
 use crate::sort::{K64V64, Key, Order};
 
@@ -422,7 +421,12 @@ impl StripeKey for K64V64 {
 
 impl StripeKey for i64 {
     fn sort_counted(keys: &mut [Self], order: Order) -> bool {
-        sort_aligned_domain::<_, 256>(keys, order, core::convert::identity, core::convert::identity)
+        sort_aligned_domain::<_, 256>(
+            keys,
+            order,
+            core::convert::identity,
+            core::convert::identity,
+        )
     }
 
     fn classify<F: Fn(Self, Self) -> Ordering, const BLOCK: usize, const EQUAL: bool>(
@@ -430,7 +434,9 @@ impl StripeKey for i64 {
         classifier: &Classifier<Self>,
         compare: &F,
     ) -> Option<Stripe<Self, BLOCK>> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         let tree = &classifier.tree;
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         macro_rules! deep {
             ($pad:literal) => {{
                 let sorted = &classifier.splitters;
@@ -578,14 +584,10 @@ impl StripeKey for i32 {
                         let vector = fairytile::select_simd!(
                             s,
                             avx512 => {
-                                let pivots = &classifier.tree;
                                 Some(s.vectorize(
                                     #[inline(always)]
-                                    || classify_deep_avx512::<i32, F, BLOCK, $depth, DESC>(
-                                        s, xs, classifier, compare, bytemuck::cast_slice(pivots),
-                                        |keys| {
-                                            fearless_simd::i32x16::from_slice(s, &keys)
-                                        },
+                                    || classify_deep_i32_avx512::<F, BLOCK, $depth, DESC>(
+                                        s, xs, classifier, compare,
                                     )
                                 ))
                             },
@@ -625,16 +627,16 @@ impl StripeKey for i32 {
 // Share only the deep duplicate-key fallback. Keep ordinary buckets
 // and both SIMD paths specialized at their literal depths.
 #[inline(never)]
-fn classify_deep_i32_scalar<
-    F: Fn(i32, i32) -> Ordering,
-    const BLOCK: usize,
-    const DESC: bool,
->(
+fn classify_deep_i32_scalar<F: Fn(i32, i32) -> Ordering, const BLOCK: usize, const DESC: bool>(
     xs: &mut [i32],
     classifier: &Classifier<i32>,
     compare: &F,
 ) -> Option<Stripe<i32, BLOCK>> {
-    let order = if DESC { Order::Descending } else { Order::Ascending };
+    let order = if DESC {
+        Order::Descending
+    } else {
+        Order::Ascending
+    };
     // The dynamic loop selects the last upper bound directly rather than
     // constructing a depth-specific array with that bound duplicated.
     classify_projected::<i32, i32, F, BLOCK, true, 0, 0, false>(
@@ -837,21 +839,19 @@ fn classify_deep_avx2<
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
-fn classify_deep_avx512<
-    T: Copy + 'static,
-    F: Fn(T, T) -> Ordering,
+fn classify_deep_i32_avx512<
+    F: Fn(i32, i32) -> Ordering,
     const BLOCK: usize,
     const DEPTH: usize,
     const DESC: bool,
 >(
     s: fearless_simd::Avx512,
-    xs: &mut [T],
-    classifier: &Classifier<T>,
+    xs: &mut [i32],
+    classifier: &Classifier<i32>,
     compare: &F,
-    pivots: &[u32],
-    packet: impl Fn([T; 16]) -> fearless_simd::i32x16<fearless_simd::Avx512>,
-) -> Option<Stripe<T, BLOCK>> {
+) -> Option<Stripe<i32, BLOCK>> {
     use fearless_simd::{i32x16, u32x16};
+    let pivots = bytemuck::cast_slice(&classifier.tree);
     let seed = *xs.first()?;
     let buckets = classifier.buckets::<false>();
     let mut phase = Stripe::new(seed, buckets);
@@ -880,8 +880,16 @@ fn classify_deep_avx512<
     };
     let mut read = 0;
     while let Some(&keys) = xs[read..].as_chunks::<16>().0.first_chunk::<2>() {
-        let vecs = keys.map(&packet);
-        let mut nodes = vecs.map(|v| (one << 1) | right(root, v));
+        // Keep both packets and root decisions in the AVX512 frame instead
+        // of moving ZMM packets through an out-of-line array::map call.
+        let vecs = [
+            i32x16::from_slice(s, &keys[0]),
+            i32x16::from_slice(s, &keys[1]),
+        ];
+        let mut nodes = [
+            (one << 1) | right(root, vecs[0]),
+            (one << 1) | right(root, vecs[1]),
+        ];
         for row in registers {
             for (node, key) in nodes.iter_mut().zip(vecs) {
                 let pivot = s.permute_words(row, *node).bitcast::<i32x16<_>>();
@@ -926,6 +934,7 @@ fn classify_deep_avx512<
     Some(phase)
 }
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn classify_simd<
     F: Fn(i64, i64) -> Ordering,
@@ -970,6 +979,7 @@ fn classify_simd<
 }
 
 /// Feed the original scatter in input order; only splitter search is SIMD.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn classify_simd_depth<
     T: Copy + 'static,

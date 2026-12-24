@@ -3,7 +3,6 @@
 use core::{ffi::c_void, hint::black_box, ptr::NonNull, slice};
 use criterion::{Criterion, Throughput};
 use fairway::base64;
-use fairytile::dispatch::Tier;
 use libloading::Library;
 
 #[repr(C)]
@@ -53,22 +52,20 @@ unsafe extern "C" fn fairway_phase(rows: *const Row, count: usize, decode: bool)
         .sum()
 }
 
+#[path = "support/real_base64.rs"]
+mod real_base64;
 mod support;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(path) = std::env::var_os("FAIRWAY_BENCH_BASE64_INPUT") {
+        return real_base64::run(std::path::Path::new(&path));
+    }
     let mut c = Criterion::default().configure_from_args();
     let (path, isa) = support::fixture("base64")?;
-    let target = match (isa.as_str(), Tier::best()) {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        ("AVX2", Tier::Avx2(_)) => 1 << 9,
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        ("AVX3_ZEN4", Tier::Avx512(_)) => 1 << 6,
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        ("AVX3", Tier::Avx512(_)) => 1 << 8,
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        ("AVX3_SPR", Tier::Avx512(_)) => 1 << 4,
-        _ => return Err("requested Highway ISA does not match Fairway build/host".into()),
-    };
+    if isa == "AVX3_DL" {
+        return Err("unsupported Base64 fixture ISA".into());
+    }
+    let target = support::highway_target(&isa)?;
     // SAFETY: use only the matching workspace-built C++ fixture.
     let library = unsafe { Library::new(path)? };
     let (new, bytes, rows, run, delete) = unsafe {

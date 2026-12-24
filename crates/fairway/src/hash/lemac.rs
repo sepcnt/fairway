@@ -2,7 +2,9 @@
 
 mod aes;
 
-use aes::{Rounds, Scalar};
+use aes::{Mix, Rounds, Scalar};
+#[cfg(target_arch = "x86_64")]
+use fearless_simd::{AesPair, AesPairBlock};
 
 type Block = [u8; 16];
 type Delay = [Block; 4];
@@ -73,12 +75,72 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
             all(target_arch = "aarch64", target_endian = "little")
         ))]
         if let Some(aes) = fearless_simd::Aes::detect() {
+            #[cfg(target_arch = "x86_64")]
+            if S == 2
+                && let Some(pair) = AesPair::detect()
+            {
+                return pair.vectorize(
+                    #[inline(always)]
+                    |pair| self.hash_pair(aes, pair, nonce, input),
+                );
+            }
             return aes.vectorize(
                 #[inline(always)]
                 |aes| Accumulator::finish(aes, self, &self.init, None, nonce, input),
             );
         }
         self.hash_scalar(nonce, input)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn hash_pair(
+        &self,
+        aes: fearless_simd::Aes,
+        pair: AesPair,
+        nonce: Block,
+        input: &[u8],
+    ) -> Block {
+        // Each 32-byte word is already laid out as the two independent stripes.
+        const STEP: usize = 4 * 32;
+        let zero = AesPairBlock::from_halves(&ZERO, &ZERO);
+        let mut stripe = Stripe {
+            words: core::array::from_fn(|i| {
+                AesPairBlock::from_halves(&self.init[0][i], &self.init[1][i])
+            }),
+            delay: [zero; 4],
+        };
+        let load = |step: &[u8; STEP]| {
+            let words = step.as_chunks::<32>().0;
+            core::array::from_fn(|i| AesPairBlock::load(&words[i]))
+        };
+        let (steps, tail) = input.as_chunks::<STEP>();
+        let (pairs, last) = steps.as_chunks::<2>();
+        for [a, b] in pairs {
+            stripe.step(pair, load(a));
+            stripe.step(pair, load(b));
+        }
+        for final_step in last {
+            stripe.step(pair, load(final_step));
+        }
+        let mut pad = [0; STEP];
+        pad[..tail.len()].copy_from_slice(tail);
+        pad[tail.len()] = 1;
+        stripe.step(pair, load(&pad));
+        let total = stripe.seal(pair, zero, zero, Self::ROUNDS, |i| {
+            AesPairBlock::from_halves(&self.fin[0][i], &self.fin[1][i])
+        });
+        self.finish_tag(aes, pair.collapse(total), nonce)
+    }
+
+    #[inline(always)]
+    fn finish_tag<A: Rounds>(&self, aes: A, total: A::Word, nonce: Block) -> Block {
+        let nonce = aes.load(&nonce);
+        let mut total = aes.xor(total, aes.encrypt(nonce, &self.nonce, Self::ROUNDS));
+        if !F {
+            total = aes.encrypt(aes.xor(total, nonce), &self.outer, Self::ROUNDS);
+        }
+        aes.bytes(total)
     }
 
     /// Hash one message with the portable arithmetic path.
@@ -195,33 +257,9 @@ impl<const S: usize> Accumulator<S> {
             };
             stripe.absorb::<A, S>(aes, s, data);
             stripe.step(aes, Self::load_step(aes, s, pad.as_chunks::<16>().0));
-            for _ in 0..4 {
-                stripe.step(aes, [zero; 4]);
-            }
-            macro_rules! xor_key {
-                ($i:literal) => {
-                    stripe.words[$i] = aes.xor(stripe.words[$i], aes.load(&keys[$i]));
-                };
-            }
-            fairytile::unroll!(9, xor_key!);
-            for keys in keys.windows(WORDS).take(rounds).skip(1) {
-                macro_rules! mix_key {
-                    ($i:literal) => {
-                        stripe.words[$i] = aes.round(stripe.words[$i], aes.load(&keys[$i]));
-                    };
-                }
-                fairytile::unroll!(9, mix_key!);
-            }
-            for x in stripe.words {
-                total = aes.xor(total, aes.round(x, zero));
-            }
+            total = stripe.seal(aes, total, zero, rounds, |i| aes.load(&keys[i]));
         }
-        let nonce = aes.load(&nonce);
-        total = aes.xor(total, aes.encrypt(nonce, &key.nonce, rounds));
-        if !F {
-            total = aes.encrypt(aes.xor(total, nonce), &key.outer, rounds);
-        }
-        aes.bytes(total)
+        key.finish_tag(aes, total, nonce)
     }
 
     #[inline(always)]
@@ -237,7 +275,7 @@ struct Stripe<W> {
 
 impl<W: Copy> Stripe<W> {
     #[inline(always)]
-    fn step(&mut self, aes: impl Rounds<Word = W>, [m0, m1, m2, m3]: [W; 4]) {
+    fn step(&mut self, aes: impl Mix<Word = W>, [m0, m1, m2, m3]: [W; 4]) {
         let [s0, s1, s2, s3, s4, s5, s6, s7, s8] = self.words;
         let [rr, r0, r1, r2] = self.delay;
         self.words = [
@@ -252,6 +290,39 @@ impl<W: Copy> Stripe<W> {
             aes.round(s7, m3),
         ];
         self.delay = [m2, aes.xor(rr, m1), r0, r1];
+    }
+
+    // Identical drain and key schedule for one lane or two lanes.
+    #[inline(always)]
+    fn seal(
+        mut self,
+        aes: impl Mix<Word = W>,
+        mut total: W,
+        zero: W,
+        rounds: usize,
+        key: impl Fn(usize) -> W,
+    ) -> W {
+        for _ in 0..4 {
+            self.step(aes, [zero; 4]);
+        }
+        macro_rules! xor_key {
+            ($i:literal) => {
+                self.words[$i] = aes.xor(self.words[$i], key($i));
+            };
+        }
+        fairytile::unroll!(9, xor_key!);
+        for base in 1..rounds {
+            macro_rules! mix_key {
+                ($i:literal) => {
+                    self.words[$i] = aes.round(self.words[$i], key(base + $i));
+                };
+            }
+            fairytile::unroll!(9, mix_key!);
+        }
+        for x in self.words {
+            total = aes.xor(total, aes.round(x, zero));
+        }
+        total
     }
 
     #[inline(always)]

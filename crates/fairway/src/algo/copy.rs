@@ -62,6 +62,15 @@ pub trait CopyPredicate<T: SimdIntElement> {
     fn test(&self, value: T) -> bool;
 
     fn mask<S: Simd, V: SimdInt<S, Element = T>>(&self, s: S, row: V) -> V::Mask;
+
+    /// Return the key if this predicate is exactly a value comparison.
+    ///
+    /// For `Some(key)`, both selection methods must select a value if and only
+    /// if it equals `key`. Conditional copy may then compare directly with the
+    /// key instead of calling those methods.
+    fn equality_key(&self) -> Option<T> {
+        None
+    }
 }
 
 /// Select elements equal to the given value.
@@ -76,6 +85,11 @@ impl<T: SimdIntElement> CopyPredicate<T> for Equal<T> {
     #[inline(always)]
     fn mask<S: Simd, V: SimdInt<S, Element = T>>(&self, s: S, row: V) -> V::Mask {
         row.simd_eq(V::splat(s, self.0))
+    }
+
+    #[inline(always)]
+    fn equality_key(&self) -> Option<T> {
+        Some(self.0)
     }
 }
 
@@ -108,19 +122,37 @@ macro_rules! elements {
                         fn run_blocks<S: Simd, P: CopyPredicate<$ty>, O: CopyOutput<$ty>>(
                             s: S, input: &[$ty], output: &mut [O], predicate: P,
                         ) -> Option<usize> {
+                            if size_of::<$ty>() == 4
+                                && let Some(key) = predicate.equality_key()
+                            {
+                                return s.vectorize(#[inline(always)] move || {
+                                    copy_equal(input, output, key)
+                                });
+                            }
                             s.vectorize(|| copy_blocks::<S, S::$vector, P, O, { 2048 / size_of::<$ty>() }>(
                                 s, input, output, predicate,
                             ))
                         }
                         run_blocks(s, input, output, predicate)
                     },
-                    portable => elements!(@portable s, input, output, predicate, $ty, $vector),
+                    neon => {
+                        if size_of::<$ty>() <= 4
+                            && let Some(key) = predicate.equality_key()
+                        {
+                            s.vectorize(#[inline(always)] move || copy_equal(input, output, key))
+                        } else {
+                            s.vectorize(|| copy_blocks::<
+                                _, <fearless_simd::Neon as Simd>::$vector, _, _, { 2048 / size_of::<$ty>() },
+                            >(s, input, output, predicate))
+                        }
+                    },
+                    wasm => elements!(@wasm s, input, output, predicate, $ty, $vector),
                     scalar => copy_tail(input, output, &predicate),
                 )
             }
         }
     )+};
-    (@portable $s:ident, $input:ident, $output:ident, $predicate:ident, $ty:ty, $vector:ident) => {{
+    (@wasm $s:ident, $input:ident, $output:ident, $predicate:ident, $ty:ty, $vector:ident) => {{
         #[inline(always)]
         fn run<S: Simd, P: CopyPredicate<$ty>, O: CopyOutput<$ty>>(
             s: S, input: &[$ty], output: &mut [O], predicate: P,
@@ -141,6 +173,11 @@ elements! {
     u64 => u64s, compress_store_u64x8;
 }
 
+#[cfg(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline(always)]
 fn copy_vectors<S, V, P, O>(
     s: S,
@@ -167,9 +204,35 @@ where
     Some(written + copy_tail(rows.remainder(), output, &predicate)?)
 }
 
-// AVX2 lacks a native exact compress-store. Stage full-width writes and
-// copy the live prefix once per block, as in Highway.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+// A matching value is always the same. Count matches first, then fill
+// exactly the requested output prefix without any permutation or scratch copy.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64"))]
+#[inline(always)]
+fn copy_equal<T: SimdIntElement, O: CopyOutput<T>>(
+    input: &[T],
+    output: &mut [O],
+    key: T,
+) -> Option<usize> {
+    // Keep counts in 32-bit lanes; widen once per chunk rather than
+    // widening every comparison to the machine word width.
+    let count = input
+        .chunks(u32::MAX as usize)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(|&value| u32::from(value == key))
+                .sum::<u32>() as usize
+        })
+        .sum();
+    for slot in output.get_mut(..count)? {
+        slot.store(key);
+    }
+    Some(count)
+}
+
+// AVX2 and Neon lack a native exact compress-store. Stage full-width writes
+// and copy the live prefix once per block, as in Highway.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn copy_blocks<S, V, P, O, const BLOCK: usize>(
     s: S,
@@ -208,10 +271,7 @@ where
     Some(written + copy_tail(tail, output, &predicate)?)
 }
 
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[inline(always)]
 fn exact_store<S: Simd, V: SimdInt<S>, O: CopyOutput<V::Element>>(
     _: S,

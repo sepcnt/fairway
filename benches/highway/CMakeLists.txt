@@ -70,15 +70,23 @@ function(fixture target)
   set_target_properties(${target} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endfunction()
 
+read_pinned(contrib/base64/base64_test.cc)
+fragment("std::string ScalarEncode(" "\n}  // namespace" pinned_base64_cases.inc)
+fixture(fairway_base64_fixture STANDALONE SOURCES base64-fixture.cc "${hwy_src}/tests/test_util.cc" LIBS hwy)
+
+read_pinned(contrib/bit_pack/bit_pack_test.cc)
+fragment("template <size_t kBits, typename T>\nT Random(" "\ntemplate <typename T>\nclass Checker" pinned_bit_pack_random.inc)
+fixture(fairway_bit_pack_fixture SOURCES bit-pack-fixture.cc LIBS hwy)
+
 read_pinned(contrib/sort/bench_parallel.cc)
-extract("class ThreadPool {" "void BenchParallel() {" pinned_parallel_worker.inc)
+extract("class ThreadPool {" "void BenchParallel() {" pinned_stock_worker.inc)
 read_pinned(contrib/sort/bench_sort.cc)
 extract("enum class BenchmarkModes {" "HWY_NOINLINE void BenchAllSort()" pinned_sort_sizes.inc)
 read_pinned(contrib/hash/hash_bench.cc)
 string(REGEX MATCH "const size_t kNumKeys = [0-9]+;" pinned_int_hash_count "${pinned}")
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/pinned_int_hash_count.inc" CONTENT "${pinned_int_hash_count}\n")
 fixture(fairway_integer_hash_fixture SOURCES int-hash-fixture.cc LIBS hwy Threads::Threads)
-fixture(fairway_highway SOURCES sort.cc input.cc warm.cc cold.cc parallel.cc micro.cc
+fixture(fairway_highway SOURCES sort.cc input.cc warm.cc cold.cc stock-single.cc micro.cc
   ${SORT_SOURCES} LIBS hwy Threads::Threads)
 
 # Do not fork the suite. The upstream .cc file is compiled in place. Only
@@ -347,11 +355,7 @@ if(FAIRWAY_ORIGINAL_ALGO_LIB)
   fragment("struct TestGenerate {" "\n// Zero extra input arrays" pinned_algo_rows_cases.inc)
   fragment("void TestAllGenerate() {" "\nvoid TestAllTransform()" pinned_algo_rows_groups.inc)
   algo_test(algo_rows original-algo-rows.cc)
-  read_pinned(contrib/base64/base64_test.cc)
-  fragment("std::string ScalarEncode(" "\n}  // namespace" pinned_base64_cases.inc)
   algo_test(base64 original-base64.cc)
-
-  fixture(fairway_base64_fixture STANDALONE SOURCES base64-fixture.cc "${hwy_src}/tests/test_util.cc" LIBS hwy)
 
   read_pinned(contrib/thread_pool/thread_pool_test.cc)
   fragment("TEST(ThreadPoolTest, TestCoprime)" "\nclass DoWait" pinned_thread_pool_permutation.inc)
@@ -590,9 +594,6 @@ HWY_INLINE constexpr int CountTrailingZeros32" pinned_intdiv_helper.inc)
 
   fragment("void TestAllPack8() {" "\nvoid TestAllPack32()" pinned_bit_pack_narrow_groups.inc)
   algo_test(bit_pack_narrow original-bit-pack-wide.cc DEFINES HWY_BIT_PACK_BENCHMARK=0 FAIRWAY_NARROW_ONLY=1)
-
-  fragment("template <size_t kBits, typename T>\nT Random(" "\ntemplate <typename T>\nclass Checker" pinned_bit_pack_random.inc)
-  fixture(fairway_bit_pack_fixture SOURCES bit-pack-fixture.cc LIBS hwy)
 
 endif()
 

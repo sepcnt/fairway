@@ -36,6 +36,18 @@ FW_DECL(fastexp2);
 FW_DECL(fastexpnormal);
 FW_DECL(fastexp2normal);
 #undef FW_DECL
+#elif HWY_ARCH_ARM_A64
+bool fairway_math_native_neon_supported();
+#define FW_DECL(NAME) \
+  uint64_t fairway_##NAME##_neon_f32x4(double); \
+  uint64_t fairway_##NAME##_neon_f64x2(double)
+FW_DECL(exp);
+FW_DECL(exp2);
+FW_DECL(fastexp);
+FW_DECL(fastexp2);
+FW_DECL(fastexpnormal);
+FW_DECL(fastexp2normal);
+#undef FW_DECL
 #endif
 
 }
@@ -66,7 +78,8 @@ namespace hn = hwy::HWY_NAMESPACE;
 // The fixture checks the backend once before returning timed callbacks.
 template <class D, int Op>
 uint64_t NativeInput(D d, double val) {
-#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4
+#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4 || \
+    (HWY_ARCH_ARM_A64 && (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES))
 #define FW_CALL(ISA, SHAPE) \
   if constexpr (Op == 0) return fairway_exp_##ISA##_##SHAPE(val); \
   else if constexpr (Op == 1) return fairway_exp2_##ISA##_##SHAPE(val); \
@@ -74,6 +87,14 @@ uint64_t NativeInput(D d, double val) {
   else if constexpr (Op == 4) return fairway_fastexp2_##ISA##_##SHAPE(val); \
   else if constexpr (Op == 5) return fairway_fastexpnormal_##ISA##_##SHAPE(val); \
   else return fairway_fastexp2normal_##ISA##_##SHAPE(val)
+#if HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES
+  (void)d;
+  if constexpr (sizeof(TFromD<D>) == 4) {
+    FW_CALL(neon, f32x4);
+  } else {
+    FW_CALL(neon, f64x2);
+  }
+#else
   if constexpr (sizeof(TFromD<D>) == 4) {
 #if HWY_TARGET == HWY_AVX2
     if (Lanes(d) <= 4) { FW_CALL(a2, f32x4); }
@@ -93,6 +114,7 @@ uint64_t NativeInput(D d, double val) {
     else { FW_CALL(z4, f64x8); }
 #endif
   }
+#endif
 #undef FW_CALL
 #else
   (void)d;
@@ -172,6 +194,9 @@ HWY_EXPORT(EnumerateMathExp);
 extern "C" bool fairway_math_exp_enumerate(int64_t target, bool native, MathExpEmit emit, void* context) {
 #if HWY_ARCH_X86
   if (native && !fairway_math_native_supported(target == HWY_AVX3_ZEN4)) return false;
+#elif HWY_ARCH_ARM_A64
+  if (native && ((target != HWY_NEON && target != HWY_NEON_WITHOUT_AES) ||
+                 !fairway_math_native_neon_supported())) return false;
 #else
   if (native) return false;
 #endif

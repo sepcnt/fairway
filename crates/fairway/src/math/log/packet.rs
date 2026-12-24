@@ -56,6 +56,18 @@ macro_rules! log_packets {
             finish_log::<S, V>(x, y)
         }
 
+        /// Fast logarithm of positive normal lanes (0: natural, 1: binary,
+        /// 2: decimal). This skips special-value handling; results outside
+        /// the positive normal range are unspecified.
+        #[inline(always)]
+        pub fn vector_fast_log_positive_normal<S, V, const BASE: u8>(x: V) -> V
+        where
+            S: fearless_simd::Simd,
+            V: fearless_simd::SimdFloat<S, Element = $t>,
+        {
+            fast_log_packet::<S, V, BASE, false>(x)
+        }
+
         /// Fast logarithm with native range reduction (0: natural, 1: binary,
         /// 2: decimal). The packet token proves the required CPU support.
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

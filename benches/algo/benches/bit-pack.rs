@@ -2,10 +2,9 @@
 use core::{ffi::c_void, hint::black_box, mem::MaybeUninit, ptr::NonNull, slice};
 use criterion::{Criterion, Throughput};
 use fairway::bit_pack::{
-    Packing, pack8_blocks, pack16_blocks, pack32_blocks, pack64_blocks, unpack8_blocks,
-    unpack16_blocks, unpack32_blocks, unpack64_blocks,
+    Packing, pack8_blocks_fitting, pack16_blocks_fitting, pack32_blocks, pack64_blocks,
+    unpack8_blocks, unpack16_blocks, unpack32_blocks, unpack64_blocks,
 };
-use fairytile::dispatch::Tier;
 use libloading::Library;
 use std::time::Duration;
 
@@ -62,7 +61,7 @@ unsafe extern "C" fn fairway_phase(
     match size {
         1 => width!(
             u8,
-            pack8_blocks,
+            pack8_blocks_fitting,
             unpack8_blocks,
             narrow,
             1,
@@ -76,7 +75,7 @@ unsafe extern "C" fn fairway_phase(
         ),
         2 => width!(
             u16,
-            pack16_blocks,
+            pack16_blocks_fitting,
             unpack16_blocks,
             narrow,
             1,
@@ -138,13 +137,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .measurement_time(Duration::from_secs(2))
         .configure_from_args();
     let (path, isa) = support::fixture("bit_pack")?;
-    let target = match (isa.as_str(), Tier::best()) {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        ("AVX2", Tier::Avx2(_)) => 1 << 9,
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        ("AVX3_ZEN4", Tier::Avx512(_)) => 1 << 6,
-        _ => return Err("requested Highway ISA does not match Fairway build/host".into()),
-    };
+    if !matches!(isa.as_str(), "AVX2" | "AVX3_ZEN4" | "NEON") {
+        return Err("unsupported BitPack fixture ISA".into());
+    }
+    let target = support::highway_target(&isa)?;
     // SAFETY: the provided file must be this workspace's paired fixture.
     let library = unsafe { Library::new(path)? };
     let (new, bytes, run, delete) = unsafe {

@@ -1,5 +1,5 @@
-// Timing adaptation of pinned bench_parallel.cc. Its worker pool and
-// Highway worker body are included verbatim from the selected checkout.
+// Preserve the pinned bench_parallel.cc workload at one worker only.
+// Keep the original pool handoff and Highway worker body in the measurement.
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -9,32 +9,33 @@
 #include "hwy/timer.h"
 
 #undef HWY_TARGET_INCLUDE
-#define HWY_TARGET_INCLUDE "parallel.cc"
+#define HWY_TARGET_INCLUDE "stock-single.cc"
 #include "hwy/foreach_target.h"
 
 #include "hwy/aligned_allocator.h"
 #include "hwy/contrib/sort/algo-inl.h"
 
-using ParallelDirect = void (*)(uint32_t, uint32_t, bool, void*, size_t,
-                                size_t);
+using StockDirect = void (*)(uint32_t, uint32_t, bool, void*, size_t, size_t);
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 namespace {
 
-#include "pinned_parallel_worker.inc"
+#include "pinned_stock_worker.inc"
 
-bool ParallelEnabled() {
+bool StockSingleAvailable() {
   return !HWY_ARCH_X86 || (HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3 ||
                           HWY_TARGET == HWY_AVX3_ZEN4 ||
                           HWY_TARGET == HWY_AVX3_SPR);
 }
 
 template <bool kFairway>
-double ParallelSamplesImpl(size_t workers, uint64_t samples,
-                           ParallelDirect fairway) {
-  ThreadPool pool;
+double StockSingleSamplesImpl(uint64_t samples, StockDirect fairway) {
+  constexpr size_t kSortWorkers = 1;
+  // The pinned pool requires requested workers < pool size. The extra
+  // worker participates only in the handoff, never in the sort.
+  ThreadPool pool(kSortWorkers + 1);
   detail::SharedTraits<detail::TraitsLane<detail::OrderAscending<int64_t>>> st;
   const size_t num_keys = size_t{100} * 1000 * 1000;
   const Dist dist = Dist::kUniform32;
@@ -42,7 +43,7 @@ double ParallelSamplesImpl(size_t workers, uint64_t samples,
   double elapsed = 0.0;
   for (uint64_t sample = 0; sample < samples; ++sample) {
     const Timestamp start;
-    pool.RunOnThreads(workers, [=, &shared](size_t thread) {
+    pool.RunOnThreads(kSortWorkers, [=, &shared](size_t thread) {
       if constexpr (kFairway) {
         auto aligned = AllocateAligned<int64_t>(num_keys);
         (void)GenerateInput(dist, aligned.get(), num_keys);
@@ -58,9 +59,9 @@ double ParallelSamplesImpl(size_t workers, uint64_t samples,
   return elapsed;
 }
 
-double ParallelSamples(size_t workers, uint64_t samples, ParallelDirect fairway) {
-  if (fairway) return ParallelSamplesImpl<true>(workers, samples, fairway);
-  return ParallelSamplesImpl<false>(workers, samples, fairway);
+double StockSingleSamples(uint64_t samples, StockDirect fairway) {
+  if (fairway) return StockSingleSamplesImpl<true>(samples, fairway);
+  return StockSingleSamplesImpl<false>(samples, fairway);
 }
 
 }  // namespace
@@ -70,18 +71,16 @@ HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
 namespace hwy {
-HWY_EXPORT(ParallelEnabled);
-HWY_EXPORT(ParallelSamples);
+HWY_EXPORT(StockSingleAvailable);
+HWY_EXPORT(StockSingleSamples);
 
-extern "C" size_t fairway_hwy_parallel_threads() {
-  return HWY_DYNAMIC_DISPATCH(ParallelEnabled)()
-             ? std::thread::hardware_concurrency()
-             : 0;
+extern "C" bool fairway_hwy_stock_single_available() {
+  return HWY_DYNAMIC_DISPATCH(StockSingleAvailable)();
 }
 
-extern "C" double fairway_hwy_parallel_samples(
-    size_t workers, uint64_t samples, ParallelDirect fairway) {
-  return HWY_DYNAMIC_DISPATCH(ParallelSamples)(workers, samples, fairway);
+extern "C" double fairway_hwy_stock_single_samples(uint64_t samples,
+                                                   StockDirect fairway) {
+  return HWY_DYNAMIC_DISPATCH(StockSingleSamples)(samples, fairway);
 }
 }  // namespace hwy
 #endif

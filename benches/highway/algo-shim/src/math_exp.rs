@@ -29,9 +29,9 @@ forward!(single, f32, fairway_math_exp_f32);
 forward!(double, f64, fairway_math_exp_f64);
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use fearless_simd::{Avx512, Avx512Scale};
+use fearless_simd::{Avx512, Avx512Scale, f32x8, f32x16, f64x4, f64x8};
 
-use fearless_simd::{f32x4, f32x8, f32x16, f64x2, f64x4, f64x8, prelude::*};
+use fearless_simd::{f32x4, f64x2, prelude::*};
 
 macro_rules! evaluate_for_op {
     ($op:expr, $evaluate:ident, $v:expr) => {
@@ -63,8 +63,8 @@ macro_rules! packet {
                 2 => $module::vector_expm1::<S, V>(v),
                 3 => $module::vector_exp::<S, V, false, true, true>(v),
                 4 => $module::vector_exp::<S, V, true, true, true>(v),
-                5 => $module::vector_exp::<S, V, false, true, false>(v),
-                6 => $module::vector_exp::<S, V, true, true, false>(v),
+                5 => $module::vector_fast_exp_normal::<S, V, false>(v),
+                6 => $module::vector_fast_exp_normal::<S, V, true>(v),
                 _ => unreachable!("pinned operation"),
             }
         }
@@ -166,3 +166,36 @@ packet!(double, f64, fairway_math_packet_f64, apply_f64, evaluate_f64, apply_z4_
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[path = "math_exp_native.rs"]
 mod native;
+
+#[cfg(target_arch = "aarch64")]
+mod neon_native {
+    use fearless_simd::{Level, Neon, f32x4, f64x2, prelude::*};
+
+    #[unsafe(no_mangle)]
+    extern "C" fn fairway_math_native_neon_supported() -> bool {
+        Level::new().as_neon().is_some()
+    }
+
+    macro_rules! entries {
+        ($t:ty, $v:ident, $evaluate:ident; $(($name:ident, $op:literal)),+ $(,)?) => {
+            $(
+                // The fixture selects NEON before handing out this timed callback.
+                #[unsafe(no_mangle)]
+                #[target_feature(enable = "neon")]
+                unsafe extern "C" fn $name(x: f64) -> u64 {
+                    let input = $v::splat(Neon::assume_supported(), x as $t);
+                    super::$evaluate::<_, _, $op>(input)[0].to_bits() as u64
+                }
+            )+
+        };
+    }
+
+    entries!(f32, f32x4, evaluate_f32;
+        (fairway_exp_neon_f32x4, 0), (fairway_exp2_neon_f32x4, 1),
+        (fairway_fastexp_neon_f32x4, 3), (fairway_fastexp2_neon_f32x4, 4),
+        (fairway_fastexpnormal_neon_f32x4, 5), (fairway_fastexp2normal_neon_f32x4, 6));
+    entries!(f64, f64x2, evaluate_f64;
+        (fairway_exp_neon_f64x2, 0), (fairway_exp2_neon_f64x2, 1),
+        (fairway_fastexp_neon_f64x2, 3), (fairway_fastexp2_neon_f64x2, 4),
+        (fairway_fastexpnormal_neon_f64x2, 5), (fairway_fastexp2normal_neon_f64x2, 6));
+}

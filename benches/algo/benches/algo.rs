@@ -2,7 +2,6 @@
 use core::{ffi::c_void, hint::black_box, mem::MaybeUninit, ptr::NonNull, slice};
 use criterion::Criterion;
 use fairway::algo::{CopyElement, Equal, UniqueElement, copy_if, unique};
-use fairytile::dispatch::Tier;
 use libloading::Library;
 use std::time::{Duration, Instant};
 
@@ -61,13 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .measurement_time(Duration::from_secs(2))
         .configure_from_args();
     let (path, isa) = support::fixture("algo")?;
-    let target = match (isa.as_str(), Tier::best()) {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        ("AVX2", Tier::Avx2(_)) => 1 << 9,
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        ("AVX3_ZEN4", Tier::Avx512(_)) => 1 << 6,
-        _ => return Err("requested Highway ISA does not match Fairway build/host".into()),
-    };
+    let target = support::highway_target(&isa)?;
     // SAFETY: the argument must be the workspace's pinned fixture shared object.
     let library = unsafe { Library::new(path)? };
     let (new, prepare, highway, delete, seed) = unsafe {

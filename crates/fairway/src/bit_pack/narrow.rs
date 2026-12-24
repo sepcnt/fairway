@@ -13,21 +13,21 @@ macro_rules! join_high_bits {
 }
 
 macro_rules! write_row {
-    (($load:ident, $store:ident, $s:ident, $piece:ident); $dst:literal;
+    (($load:ident, $store:ident, $s:ident, $piece:ident, $bits:ident, $fitting:ident); $dst:literal;
         high_bits($top:literal, $tree:tt)) => {
         $store($dst, join_high_bits!(($load, $top); $tree));
     };
-    (($load:ident, $store:ident, $s:ident, $piece:ident); $dst:literal;
+    (($load:ident, $store:ident, $s:ident, $piece:ident, $bits:ident, $fitting:ident); $dst:literal;
         ($src:literal, $r:literal, $l:literal, $mask:literal), $(
             ($srcs:literal, $rs:literal, $ls:literal, $masks:literal),
         )*) => {
-        $store($dst, $piece::<$s, $r, $l, $mask>($load($src))
-            $(| $piece::<$s, $rs, $ls, $masks>($load($srcs)))*);
+        $store($dst, $piece::<$s, $r, $l, $mask, $bits, $fitting>($load($src))
+            $(| $piece::<$s, $rs, $ls, $masks, $bits, $fitting>($load($srcs)))*);
     };
 }
 
 macro_rules! narrow {
-    ($ty:ty, $word:tt, $vector:ident, $piece:ident, $pack:ident, $unpack:ident, $packs:ident, $unpacks:ident) => {
+    ($ty:ty, $word:tt, $vector:ident, $piece:ident, $pack:ident, $unpack:ident, $packs:ident, $unpacks:ident, $fit:ident) => {
         /// Pack one narrow block in the pinned Highway layout.
         pub fn $pack<const BITS: usize>(
             input: &[$ty],
@@ -53,7 +53,7 @@ macro_rules! narrow {
             lanes: usize,
             blocks: usize,
         ) -> Option<()> {
-            narrow_blocks::<$ty, BITS, false, _>(input, output, lanes, blocks)
+            narrow_blocks::<$ty, BITS, false, false, _>(input, output, lanes, blocks)
         }
 
         /// Unpack consecutive independent narrow blocks, preserving their order.
@@ -63,14 +63,33 @@ macro_rules! narrow {
             lanes: usize,
             blocks: usize,
         ) -> Option<()> {
-            narrow_blocks::<$ty, BITS, true, _>(input, output, lanes, blocks)
+            narrow_blocks::<$ty, BITS, true, false, _>(input, output, lanes, blocks)
+        }
+
+        /// Pack consecutive blocks when every input value fits in BITS bits.
+        ///
+        /// Values exceeding this range are not necessarily truncated and may
+        /// affect other fields. The block dimensions are still validated.
+        pub fn $fit<const BITS: usize>(
+            input: &[$ty],
+            output: &mut [impl CopyOutput<$ty>],
+            lanes: usize,
+            blocks: usize,
+        ) -> Option<()> {
+            narrow_blocks::<$ty, BITS, false, true, _>(input, output, lanes, blocks)
         }
 
         impl NarrowWord for $ty {
             type Vector<S: Simd> = S::$vector;
 
             #[inline(always)]
-            fn lower<S: Simd, O: CopyOutput<Self>, const BITS: usize, const INVERSE: bool>(
+            fn lower<
+                S: Simd,
+                O: CopyOutput<Self>,
+                const BITS: usize,
+                const INVERSE: bool,
+                const FITTING: bool,
+            >(
                 s: S,
                 input: &[Self],
                 output: &mut [O],
@@ -86,15 +105,16 @@ macro_rules! narrow {
                                 ($row:literal) => {{
                                     let packet = load_row::<S, Vector<S>>(s, input, $start + $row);
                                     store_row::<S, Vector<S>, O>(
-                                        output, $start + $row, packet & mask,
+                                        output,
+                                        $start + $row,
+                                        packet & mask,
                                     );
                                     packet >> 14u32
                                 }};
                             }
                             let low = (decode!(0) | (decode!(1) << 2u32))
                                 | ((decode!(2) | (decode!(3) << 2u32)) << 4u32);
-                            let high = (decode!(4) | (decode!(5) << 2u32))
-                                | (decode!(6) << 4u32);
+                            let high = (decode!(4) | (decode!(5) << 2u32)) | (decode!(6) << 4u32);
                             store_row::<S, Vector<S>, O>(output, $spill, low | (high << 8u32));
                         }};
                     }
@@ -127,7 +147,7 @@ macro_rules! narrow {
                     BITS,
                     INVERSE,
                     write_row,
-                    (load, store, S, $piece),
+                    (load, store, S, $piece, BITS, FITTING),
                     gather_high_bits
                 );
             }
@@ -142,7 +162,8 @@ narrow!(
     pack8,
     unpack8,
     pack8_blocks,
-    unpack8_blocks
+    unpack8_blocks,
+    pack8_blocks_fitting
 );
 narrow!(
     u16,
@@ -152,20 +173,33 @@ narrow!(
     pack16,
     unpack16,
     pack16_blocks,
-    unpack16_blocks
+    unpack16_blocks,
+    pack16_blocks_fitting
 );
 
 trait NarrowWord: Word + SimdIntElement {
     type Vector<S: Simd>: SimdInt<S, Element = Self>;
 
-    fn lower<S: Simd, O: CopyOutput<Self>, const BITS: usize, const INVERSE: bool>(
+    fn lower<
+        S: Simd,
+        O: CopyOutput<Self>,
+        const BITS: usize,
+        const INVERSE: bool,
+        const FITTING: bool,
+    >(
         s: S,
         input: &[Self],
         output: &mut [O],
     );
 }
 
-fn narrow_blocks<T: NarrowWord, const BITS: usize, const INVERSE: bool, O: CopyOutput<T>>(
+fn narrow_blocks<
+    T: NarrowWord,
+    const BITS: usize,
+    const INVERSE: bool,
+    const FITTING: bool,
+    O: CopyOutput<T>,
+>(
     input: &[T],
     output: &mut [O],
     lanes: usize,
@@ -199,7 +233,7 @@ fn narrow_blocks<T: NarrowWord, const BITS: usize, const INVERSE: bool, O: CopyO
         s,
         simd => {
             if lanes == narrow_lanes(s, input) {
-                narrow_native::<_, T, BITS, INVERSE, O>(s, input, output);
+                narrow_native::<_, T, BITS, INVERSE, FITTING, O>(s, input, output);
                 Some(())
             } else {
                 scalar(output)
@@ -215,6 +249,7 @@ fn narrow_native<
     T: NarrowWord,
     const BITS: usize,
     const INVERSE: bool,
+    const FITTING: bool,
     O: CopyOutput<T>,
 >(
     s: S,
@@ -235,7 +270,7 @@ fn narrow_native<
                 }
             };
             for (a, b) in input.chunks_exact(read).zip(output.chunks_exact_mut(write)) {
-                T::lower::<_, _, BITS, INVERSE>(s, a, b);
+                T::lower::<_, _, BITS, INVERSE, FITTING>(s, a, b);
             }
         },
     )
@@ -247,14 +282,28 @@ fn narrow_lanes<S: Simd, T: NarrowWord>(_: S, _: &[T]) -> usize {
 }
 
 #[inline(always)]
-fn byte_piece<S: Simd, const R: usize, const L: usize, const MASK: usize>(row: S::u8s) -> S::u8s {
+fn byte_piece<
+    S: Simd,
+    const R: usize,
+    const L: usize,
+    const MASK: usize,
+    const BITS: usize,
+    const FITTING: bool,
+>(
+    row: S::u8s,
+) -> S::u8s {
     if R == 0 {
+        // A left route needs a mask unless it consumes all live input bits.
+        // Applying it at the source also prevents cross-byte carry.
+        let keep = MASK >> L;
+        let source = if FITTING && (1usize.wrapping_shl(BITS as u32) - 1) & !keep == 0 {
+            row
+        } else {
+            row & keep as u8
+        };
         if L == 0 {
-            return row & MASK as u8;
+            return source;
         }
-        // Apply a left route's mask at the source so another field
-        // with the same low-bit width can reuse it.
-        let source = row & (MASK >> L) as u8;
         return (source.bitcast::<S::u16s>() << L as u32).bitcast();
     }
     // A right halfword shift can borrow bits above the byte's reachable
@@ -265,7 +314,16 @@ fn byte_piece<S: Simd, const R: usize, const L: usize, const MASK: usize>(row: S
 }
 
 #[inline(always)]
-fn half_piece<S: Simd, const R: usize, const L: usize, const MASK: usize>(row: S::u16s) -> S::u16s {
+fn half_piece<
+    S: Simd,
+    const R: usize,
+    const L: usize,
+    const MASK: usize,
+    const BITS: usize,
+    const FITTING: bool,
+>(
+    row: S::u16s,
+) -> S::u16s {
     let row = if R != 0 {
         row >> R as u32
     } else if L != 0 {
@@ -273,7 +331,19 @@ fn half_piece<S: Simd, const R: usize, const L: usize, const MASK: usize>(row: S
     } else {
         row
     };
-    row & MASK as u16
+    // Halfword shifts cannot carry between lanes. If the route already
+    // accepts every remaining input bit, its explicit mask is redundant.
+    let live = 1usize.wrapping_shl(BITS as u32) - 1;
+    let reachable = if R != 0 {
+        live >> R
+    } else {
+        (live << L) & 0xffff
+    };
+    if FITTING && reachable & !MASK == 0 {
+        row
+    } else {
+        row & MASK as u16
+    }
 }
 
 // The format route already carries the width-dependent bit placement.

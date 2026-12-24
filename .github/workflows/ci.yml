@@ -1,0 +1,310 @@
+name: CI and Criterion
+
+on:
+  push:
+    branches: [main, ci]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  criterion:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macOS ARM64
+            artifact: macos-arm64
+          - runner: ubuntu-24.04
+            platform: Ubuntu x64
+            artifact: ubuntu-x64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+      - name: Stable Rust and submodule patches
+        id: bootstrap
+        run: |
+          printf 'CARGO_TARGET_DIR=%s\nCCACHE_DIR=%s\n' \
+            "$RUNNER_TEMP/fairway-rust-target" "$RUNNER_TEMP/fairway-ccache" >> "$GITHUB_ENV"
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustc +stable -vV
+          git submodule status
+          bash patches/apply-fearless-simd.sh
+      - name: Compute compiler cache keys
+        id: cache-keys
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
+        env:
+          RUST_INPUTS: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/fearless-simd-fairway.patch') }}
+          HIGHWAY_INPUTS: ${{ hashFiles('benches/highway/CMakeLists.txt', 'benches/highway/**/*.cc', 'benches/highway/**/*.h', 'benches/highway/**/*.hpp', '.github/criterion/run-sort-neon.sh') }}
+        run: |
+          set -o pipefail
+          hash() { python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
+          cc=$(command -v cc)
+          cxx=$(command -v c++)
+          printf 'CC=%s\nCXX=%s\n' "$cc" "$cxx" >> "$GITHUB_ENV"
+          platform=$(
+            uname -sm
+            "$cc" --version
+            "$cxx" --version
+            if [[ $RUNNER_OS == macOS ]]; then
+              xcodebuild -version
+              xcrun --show-sdk-version
+            else
+              getconf GNU_LIBC_VERSION
+            fi
+          )
+          rust=$(
+            printf '%s\n' "$platform" "$RUST_INPUTS" "${RUSTFLAGS-}" "${CARGO_ENCODED_RUSTFLAGS-}"
+            rustc +stable -vV
+            git rev-parse HEAD:upstream/fearless_simd
+          )
+          printf 'rust=%s\n' "$(printf '%s\n' "$rust" | hash)" >> "$GITHUB_OUTPUT"
+
+          if ! command -v ccache > /dev/null; then
+            if [[ $RUNNER_OS == macOS ]]; then
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache || true
+            else
+              sudo apt-get update && sudo apt-get install -y ccache || true
+            fi
+          fi
+          if ! command -v ccache > /dev/null; then
+            echo "::notice::ccache unavailable; Highway will build without it."
+            exit 0
+          fi
+          cpp=$(
+            printf '%s\n' "$platform" "${CFLAGS-}" "${CXXFLAGS-}"
+            cmake --version
+            ninja --version
+            ccache --version
+            git rev-parse HEAD:upstream/highway
+          )
+          printf 'cpp=%s\n' "$(printf '%s\n' "$cpp" | hash)" >> "$GITHUB_OUTPUT"
+          printf 'cpp-revision=%s\n' "$HIGHWAY_INPUTS" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust compilation cache
+        id: rust-cache
+        if: ${{ !cancelled() && steps.cache-keys.outputs.rust != '' }}
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ${{ env.CARGO_TARGET_DIR }}
+          key: fairway-rust-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.rust }}
+      - name: Restore CMake compiler cache
+        id: cmake-cache
+        if: ${{ !cancelled() && steps.cache-keys.outputs.cpp != '' }}
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: fairway-cmake-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.cpp }}-${{ steps.cache-keys.outputs.cpp-revision }}
+          restore-keys: |
+            fairway-cmake-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-keys.outputs.cpp }}-
+      - name: Rustfmt
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          packages=$(cargo +stable metadata --locked --format-version 1 --no-deps |
+            jq -r '.packages[].name')
+          test -n "$packages"
+          args=()
+          while read -r package; do args+=(-p "$package"); done <<< "$packages"
+          cargo +stable fmt "${args[@]}" --check
+      - name: Clippy
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
+        run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test stable SIMD partition and compression
+        run: cargo +stable test --locked -p fairway --test simd_partition
+      - name: Compile portable Wasm SIMD128
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.bootstrap.outcome == 'success' }}
+        env:
+          RUSTFLAGS: -C target-feature=+simd128
+        run: |
+          rustup target add --toolchain stable wasm32-unknown-unknown
+          cargo +stable check --locked -p fairway --lib --target wasm32-unknown-unknown
+      - name: Build the pinned Highway Algo fixture
+        id: highway
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
+        env:
+          CPP_CACHE: ${{ steps.cache-keys.outputs.cpp }}
+        run: |
+          cmake_args=()
+          if [[ -n $CPP_CACHE ]]; then
+            export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+            ccache --zero-stats
+            cmake_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+          fi
+          cmake -S benches/highway -B "$RUNNER_TEMP/highway" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DHIGHWAY_SOURCE="$GITHUB_WORKSPACE/upstream/highway" "${cmake_args[@]}"
+          cmake --build "$RUNNER_TEMP/highway" --target fairway_algo_fixture --parallel
+          if [[ -n $CPP_CACHE ]]; then
+            ccache --show-stats
+          fi
+      - name: Original Exp accuracy and Criterion on NEON
+        id: exp-neon
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-math-exp-neon.sh "$BEFORE"
+      - name: Upload NEON Exp original results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-exp
+          path: ${{ runner.temp }}/math-exp/
+          if-no-files-found: ignore
+      - name: Original Criterion on NEON
+        id: neon
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        run: bash .github/criterion/run-algo.sh NEON
+      - name: Original Criterion on AVX2
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
+        run: bash .github/criterion/run-algo.sh AVX2
+      - name: Original Criterion on native AVX3
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.highway.outcome == 'success' }}
+        run: bash .github/criterion/run-algo.sh native-avx3
+      - name: Write the paired Criterion report
+        if: ${{ !cancelled() }}
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: python3 .github/criterion/summarize.py "$RUNNER_TEMP/criterion" "$PLATFORM" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Criterion results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-${{ matrix.artifact }}
+          path: ${{ runner.temp }}/criterion/
+          if-no-files-found: ignore
+      - name: Validate original Unique on native SIMD
+        id: unique-validation
+        if: ${{ !cancelled() && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          if [[ $BEFORE =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+              git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/algo/unique.rs \
+                benches/highway/original-algo-unique.cc patches upstream/fearless_simd; then
+            echo 'Unique backend unchanged.'
+            exit 0
+          fi
+          target=NEON
+          if [[ $RUNNER_OS == Linux ]]; then
+            target=
+            for isa in AVX3_SPR AVX3_ZEN4; do
+              if [[ -s $RUNNER_TEMP/criterion/$isa/paired.csv ]]; then
+                target=$isa
+                break
+              fi
+            done
+            if [[ -z $target ]]; then
+              echo 'No matching native AVX3 result for the original Unique check.'
+              exit 0
+            fi
+          fi
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          cargo +stable build --locked --release -p fairway-highway-algo-shim
+          cmake -S benches/highway -B "$RUNNER_TEMP/highway" \
+            -DFAIRWAY_ORIGINAL_ALGO_LIB="$CARGO_TARGET_DIR/release/libfairway_highway_algo_shim.a"
+          cmake --build "$RUNNER_TEMP/highway" --target upstream_algo_unique_on_fairway --parallel
+          "$RUNNER_TEMP/highway/upstream_algo_unique_on_fairway" "$target"
+      - name: Validate original Base64 on NEON
+        id: base64-validation
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          if [[ $BEFORE =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+              git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/base64.rs patches upstream/fearless_simd; then
+            echo 'Base64 backend unchanged.'
+            exit 0
+          fi
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          cargo +stable build --locked --release -p fairway-highway-algo-shim
+          cmake -S benches/highway -B "$RUNNER_TEMP/highway" \
+            -DFAIRWAY_ORIGINAL_ALGO_LIB="$CARGO_TARGET_DIR/release/libfairway_highway_algo_shim.a"
+          cmake --build "$RUNNER_TEMP/highway" --target upstream_base64_on_fairway --parallel
+          "$RUNNER_TEMP/highway/upstream_base64_on_fairway" NEON
+      - name: Original Base64 Criterion on NEON
+        id: base64-neon
+        if: ${{ !cancelled() && steps.base64-validation.outcome == 'success' }}
+        env:
+          FAIRWAY_BENCH_ISA: NEON
+          FAIRWAY_BENCH_FIXTURE: ${{ runner.temp }}/highway/libfairway_base64_fixture.dylib
+          CRITERION_HOME: ${{ runner.temp }}/base64/NEON
+        run: |
+          set -o pipefail
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          cmake --build "$RUNNER_TEMP/highway" --target fairway_base64_fixture --parallel
+          mkdir -p "$CRITERION_HOME"
+          cargo +stable bench --locked -p fairway-bench-algo --bench base64 -- --noplot 2>&1 |
+            tee "$CRITERION_HOME/run.log"
+          python3 .github/criterion/summarize.py "$RUNNER_TEMP/base64" 'macOS ARM64' Base64 >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload NEON Base64 Criterion results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-base64
+          path: ${{ runner.temp }}/base64/
+          if-no-files-found: ignore
+      - name: Original BitPack Criterion on NEON
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          FAIRWAY_BENCH_ISA: NEON
+          FAIRWAY_BENCH_FIXTURE: ${{ runner.temp }}/highway/libfairway_bit_pack_fixture.dylib
+          CRITERION_HOME: ${{ runner.temp }}/bit-pack/NEON
+        run: |
+          set -o pipefail
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          cmake --build "$RUNNER_TEMP/highway" --target fairway_bit_pack_fixture --parallel
+          mkdir -p "$CRITERION_HOME"
+          cargo +stable bench --locked -p fairway-bench-algo --bench bit-pack -- \
+            '^bit-pack/NEON/(u8/7|u16/11|u32/16|u64/33)/' --noplot 2>&1 |
+            tee "$CRITERION_HOME/run.log"
+          python3 .github/criterion/summarize.py "$RUNNER_TEMP/bit-pack" 'macOS ARM64' BitPack >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload NEON BitPack Criterion results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-bit-pack
+          path: ${{ runner.temp }}/bit-pack/
+          if-no-files-found: ignore
+      - name: Original single-thread Sort Criterion on NEON
+        id: sort-neon
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.highway.outcome == 'success' }}
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: bash .github/criterion/run-sort-neon.sh "$BEFORE"
+      - name: Upload NEON Sort Criterion results
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: criterion-neon-sort
+          path: ${{ runner.temp }}/sort/
+          if-no-files-found: ignore
+      - name: Save Rust compilation cache
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-primary-key != '' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ${{ env.CARGO_TARGET_DIR }}
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Save CMake compiler cache
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.highway.outcome == 'success' && steps.cmake-cache.outputs.cache-primary-key != '' && steps.cmake-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.cmake-cache.outputs.cache-primary-key }}

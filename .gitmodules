@@ -1,0 +1,6 @@
+[submodule "upstream/fearless_simd"]
+	path = upstream/fearless_simd
+	url = https://github.com/linebender/fearless_simd.git
+[submodule "upstream/highway"]
+	path = upstream/highway
+	url = https://github.com/google/highway.git

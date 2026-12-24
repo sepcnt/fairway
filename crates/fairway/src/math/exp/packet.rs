@@ -32,10 +32,16 @@ macro_rules! packet {
             V: fearless_simd::SimdFloat<S, Element = $t>,
         {
             let (y, q, rounded) = exp_reduced::<S, V, BASE2, FAST, false>(x);
-            if !FAST
-                && SUBNORMALS
-                && (COEFFICIENTS.len() == 6 || (COEFFICIENTS.len() == 11 && V::LEN == 4))
-            {
+            let direct_normal_scale = if FAST {
+                cfg!(any(target_arch = "x86", target_arch = "x86_64"))
+                    && V::LEN * size_of::<$t>() == 32
+            } else {
+                // The normal-range exponent reconstruction only uses SIMD
+                // integer bits; the two-lane NEON f64 packet can use it too.
+                let neon_f64 = cfg!(target_arch = "aarch64") && V::LEN == 2;
+                COEFFICIENTS.len() == 6 || (COEFFICIENTS.len() == 11 && (V::LEN == 4 || neon_f64))
+            };
+            if SUBNORMALS && direct_normal_scale {
                 // The binary reducer's q was already rounded. Adding the
                 // magic constant encodes that integer over the normal range.
                 let rounded = if BASE2 {
@@ -47,6 +53,27 @@ macro_rules! packet {
             }
             let result = packet_scale::<S, V, SUBNORMALS>(y, q);
             finish_exp::<S, V, BASE2, SUBNORMALS>(x, q, result)
+        }
+
+        /// Fast exponential when the rounded binary exponent is known to fit.
+        ///
+        /// For base two, this exponent is x rounded to the nearest integer;
+        /// for the natural exponential it is x scaled by log2(e) and rounded.
+        /// Each must lie in -125..=127 for f32 or -1021..=1023 for f64.
+        /// Outside those ranges the result is unspecified; use vector_exp.
+        #[inline(always)]
+        pub fn vector_fast_exp_normal<S, V, const BASE2: bool>(x: V) -> V
+        where
+            S: fearless_simd::Simd,
+            V: fearless_simd::SimdFloat<S, Element = $t>,
+        {
+            let (y, q, rounded) = exp_reduced::<S, V, BASE2, true, false>(x);
+            let bits = if BASE2 {
+                (q + ((3_u64 << ($shift - 1)) as $t)).to_bits()
+            } else {
+                rounded.to_bits()
+            };
+            V::from_bits(y.to_bits() + (bits << $shift))
         }
 
         /// Exponential on an AVX-512 packet. The packet's token proves CPU
@@ -161,9 +188,7 @@ macro_rules! packet {
             V: fearless_simd::SimdFloat<S, Element = $t>,
         {
             use fearless_simd::prelude::*;
-            let q = (x * LOG2_E).round_ties_even();
-            let r = q.mul_add_precise($ln2_lo, q.mul_add_precise($ln2_hi, x));
-            let y = reduced_packet_expm1::<S, V, false>(r);
+            let (q, y) = expm1_reduced::<S, V>(x);
             let z = q.simd_eq(0.0).select(
                 y.copysign(x),
                 packet_scale::<S, V, true>(y + 1.0, q) - 1.0,
@@ -171,6 +196,36 @@ macro_rules! packet {
             let bound = q.simd_gt(($bias + 1) as $t).select(
                 V::splat(x.token(), <$t>::INFINITY), z);
             x.is_nan().select(x, x.simd_lt($ln_min).select(V::splat(x.token(), -1.0), bound))
+        }
+
+        // The Tanh caller selects away lanes above twice its saturation
+        // threshold. For the remaining finite lanes, 0 <= x < 38 and
+        // 0 <= q <= 55, so a single normal scaling is exact. Keep NaNs.
+        #[inline(always)]
+        pub(in crate::math) fn vector_expm1_for_tanh<S, V>(x: V) -> V
+        where
+            S: fearless_simd::Simd,
+            V: fearless_simd::SimdFloat<S, Element = $t>,
+        {
+            use fearless_simd::prelude::*;
+            let (q, y) = expm1_reduced::<S, V>(x);
+            let z = q.simd_eq(0.0).select(
+                y.copysign(x),
+                packet_scale::<S, V, false>(y + 1.0, q) - 1.0,
+            );
+            x.is_nan().select(x, z)
+        }
+
+        #[inline(always)]
+        fn expm1_reduced<S, V>(x: V) -> (V, V)
+        where
+            S: fearless_simd::Simd,
+            V: fearless_simd::SimdFloat<S, Element = $t>,
+        {
+            let q = (x * LOG2_E).round_ties_even();
+            let r = q.mul_add_precise($ln2_lo, q.mul_add_precise($ln2_hi, x));
+            let y = reduced_packet_expm1::<S, V, false>(r);
+            (q, y)
         }
 
         #[inline(always)]

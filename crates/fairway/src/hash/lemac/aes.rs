@@ -102,13 +102,16 @@ pub(super) fn encrypt(block: Block, keys: &Schedule, rounds: usize) -> Block {
     Scalar.encrypt(block, keys, rounds)
 }
 
-pub(super) trait Rounds: Copy {
+pub(super) trait Mix: Copy {
     type Word: Copy;
 
-    fn load(self, bytes: &Block) -> Self::Word;
-    fn bytes(self, word: Self::Word) -> Block;
     fn xor(self, a: Self::Word, b: Self::Word) -> Self::Word;
     fn round(self, block: Self::Word, key: Self::Word) -> Self::Word;
+}
+
+pub(super) trait Rounds: Mix {
+    fn load(self, bytes: &Block) -> Self::Word;
+    fn bytes(self, word: Self::Word) -> Block;
     fn last(self, block: Self::Word, key: Self::Word) -> Self::Word;
 
     #[inline(always)]
@@ -124,17 +127,9 @@ pub(super) trait Rounds: Copy {
 #[derive(Clone, Copy)]
 pub(super) struct Scalar;
 
-impl Rounds for Scalar {
+impl Mix for Scalar {
     type Word = Block;
 
-    #[inline(always)]
-    fn load(self, bytes: &Block) -> Block {
-        *bytes
-    }
-    #[inline(always)]
-    fn bytes(self, word: Block) -> Block {
-        word
-    }
     #[inline(always)]
     fn xor(self, a: Block, b: Block) -> Block {
         xor(a, b)
@@ -142,6 +137,17 @@ impl Rounds for Scalar {
     #[inline(always)]
     fn round(self, block: Block, key: Block) -> Block {
         round(block, key)
+    }
+}
+
+impl Rounds for Scalar {
+    #[inline(always)]
+    fn load(self, bytes: &Block) -> Block {
+        *bytes
+    }
+    #[inline(always)]
+    fn bytes(self, word: Block) -> Block {
+        word
     }
     #[inline(always)]
     fn last(self, block: Block, key: Block) -> Block {
@@ -154,9 +160,25 @@ impl Rounds for Scalar {
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
 ))]
-impl Rounds for fearless_simd::Aes {
+impl Mix for fearless_simd::Aes {
     type Word = fearless_simd::AesBlock;
 
+    #[inline(always)]
+    fn xor(self, a: Self::Word, b: Self::Word) -> Self::Word {
+        self.xor(a, b)
+    }
+    #[inline(always)]
+    fn round(self, block: Self::Word, key: Self::Word) -> Self::Word {
+        self.round(block, key)
+    }
+}
+
+#[cfg(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+impl Rounds for fearless_simd::Aes {
     #[inline(always)]
     fn load(self, bytes: &Block) -> Self::Word {
         Self::Word::load(bytes)
@@ -166,15 +188,22 @@ impl Rounds for fearless_simd::Aes {
         word.bytes()
     }
     #[inline(always)]
+    fn last(self, block: Self::Word, key: Self::Word) -> Self::Word {
+        self.last(block, key)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Mix for fearless_simd::AesPair {
+    type Word = fearless_simd::AesPairBlock;
+
+    #[inline(always)]
     fn xor(self, a: Self::Word, b: Self::Word) -> Self::Word {
         self.xor(a, b)
     }
+
     #[inline(always)]
     fn round(self, block: Self::Word, key: Self::Word) -> Self::Word {
         self.round(block, key)
-    }
-    #[inline(always)]
-    fn last(self, block: Self::Word, key: Self::Word) -> Self::Word {
-        self.last(block, key)
     }
 }

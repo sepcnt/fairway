@@ -78,7 +78,7 @@ fn run() -> Result<(), String> {
                 c.benchmark_group(format!("btree/{name}/{n}/{fairway}-vs-{target_name}"));
             for (phase, op) in LATENCY {
                 let mode = format!("btree/operation/{name}/{op}/{n}");
-                register_latency(&mut group, &mode, phase, &target, &fixture);
+                register_latency(&mut group, &mode, phase, &target, fixture);
             }
             group.finish();
         }

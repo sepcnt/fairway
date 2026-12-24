@@ -27,3 +27,26 @@ pub fn isa() -> String {
 pub fn fixture(name: &str) -> Result<(PathBuf, String), &'static str> {
     Ok((fixture_path(name)?, isa()))
 }
+
+// Highway target bits for fixtures that require a matching Fairway tier.
+#[allow(dead_code)]
+pub fn highway_target(isa: &str) -> Result<i64, &'static str> {
+    use fairytile::dispatch::Tier;
+
+    let target = match (isa, Tier::best()) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        ("AVX2", Tier::Avx2(_)) => 1 << 9,
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        ("AVX3_SPR", Tier::Avx512(_)) => 1 << 4,
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        ("AVX3_ZEN4", Tier::Avx512(_)) => 1 << 6,
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        ("AVX3_DL", Tier::Avx512(_)) => 1 << 7,
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        ("AVX3", Tier::Avx512(_)) => 1 << 8,
+        #[cfg(target_arch = "aarch64")]
+        ("NEON", Tier::Neon(_)) => 1 << 28,
+        _ => return Err("requested Highway ISA does not match Fairway build/host"),
+    };
+    Ok(target)
+}

@@ -53,7 +53,10 @@ pub(super) mod counted {
         };
         let fits = |[k0, k1, k2, k3]: [T; 4], [a, b, c, d]: [u64; 4]| {
             (((a ^ prefix) | (b ^ prefix) | (c ^ prefix) | (d ^ prefix)) & !255 == 0)
-                & exact(k0, a) & exact(k1, b) & exact(k2, c) & exact(k3, d)
+                & exact(k0, a)
+                & exact(k1, b)
+                & exact(k2, c)
+                & exact(k3, d)
         };
         let row = first.map(&bits);
         if !fits(first, row) {
@@ -86,7 +89,11 @@ pub(super) mod counted {
         // ties stable regardless of the bucket traversal direction.
         let mut start = 0;
         for rank in 0..256 {
-            let bucket = if order == Order::Descending { 255 - rank } else { rank };
+            let bucket = if order == Order::Descending {
+                255 - rank
+            } else {
+                rank
+            };
             let n = counts[0][bucket] + counts[1][bucket] + counts[2][bucket] + counts[3][bucket];
             counts[0][bucket] = start;
             start += n;

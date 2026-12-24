@@ -178,7 +178,11 @@ HWY_AFTER_NAMESPACE();
 namespace hwy {
 HWY_EXPORT(CuckooPrepare);
 extern "C" size_t fairway_cuckoo_workers() {
-  return 1 + HWY_MIN(ThreadPool::NumThreadsFromCores(), pool::kMaxThreads);
+  // Core topology can include CPUs outside the process affinity. Keep both
+  // participants and their byte counts within the same allowed worker set.
+  const size_t available = ThreadPool::MaxThreads();
+  const size_t cores = ThreadPool::NumThreadsFromCores();
+  return 1 + HWY_MIN(HWY_MIN(cores, available), pool::kMaxThreads);
 }
 extern "C" bool fairway_cuckoo_prepare(int64_t isa, size_t count, bool u16,
                                        bool pow2, bool rust, bool native, CuckooBench* ops) {
