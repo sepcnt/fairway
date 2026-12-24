@@ -115,12 +115,23 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
             core::array::from_fn(|i| AesPairBlock::load(&words[i]))
         };
         let (steps, tail) = input.as_chunks::<STEP>();
-        let (groups, last) = steps.as_chunks::<4>();
-        for [a, b, c, d] in groups {
-            stripe.step(pair, load(a));
-            stripe.step(pair, load(b));
-            stripe.step(pair, load(c));
-            stripe.step(pair, load(d));
+        // Eight-step groups help cache-resident messages. Keep four steps
+        // for streaming inputs and the final partial group.
+        let (bulk, rest) = if input.len() <= 2 << 20 {
+            steps.as_chunks::<8>()
+        } else {
+            (&[][..], steps)
+        };
+        for group in bulk {
+            for step in group {
+                stripe.step(pair, load(step));
+            }
+        }
+        let (groups, last) = rest.as_chunks::<4>();
+        for group in groups {
+            for step in group {
+                stripe.step(pair, load(step));
+            }
         }
         for final_step in last {
             stripe.step(pair, load(final_step));
