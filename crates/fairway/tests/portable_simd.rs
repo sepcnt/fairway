@@ -248,7 +248,14 @@ fn half_dots_and_rows_use_the_common_prefix_in_single_precision() {
         assert_eq!(dot::f32_bf16(&x[1..1 + n], &by[3..]), expected(0));
         let mut rows = [F16::NAN; 3];
         matvec::f16(&hx[1..1 + 3 * n], v, Some(&bias), &mut rows, None).unwrap();
+        let mut mixed = [f32::NAN; 3];
+        let mut packed = [f32::NAN; 3];
+        let matrix = &bx[1..1 + 3 * n];
+        matvec::bf16_f32(matrix, &y[3..3 + n], None, &mut mixed, None).unwrap();
+        matvec::bf16(matrix, &by[3..3 + n], None, &mut packed, None).unwrap();
         for r in 0..3 {
+            assert_eq!(mixed[r], expected(r));
+            assert_eq!(packed[r], expected(r));
             let sum = F16::from_f32(expected(r));
             assert_eq!(rows[r], F16::from_f32(sum.to_f32() + bias[r].to_f32()));
         }

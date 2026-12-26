@@ -178,55 +178,13 @@ product!(bf16_f32, dot::Bf16, f32, f32, |m, v, b, o| {
 });
 #[cfg(feature = "half")]
 product!(bf16, dot::Bf16, dot::Bf16, f32, |m, v, b, o| {
-    use fearless_simd::prelude::*;
-    let add = |a: f32, b: &dot::Bf16| a + b.to_f32();
-    macro_rules! widened {
-        ($s:ident) => {
-            $s.vectorize(
-                #[inline(always)]
-                || {
-                    write_rows(
-                        m,
-                        v,
-                        b,
-                        o,
-                        #[inline(always)]
-                        |a, b| dot::bf16_vector($s, a, b),
-                        add,
-                    )
-                },
-            )
+    let add = |x: f32, y: &dot::Bf16| x + y.to_f32();
+    macro_rules! rows {
+        ($kernel:path) => { write_rows(m, v, b, o, $kernel, add) };
+        ($kernel:path, $($arg:expr),+) => {
+            // Keep the row dot inside the selected target-feature context.
+            write_rows(m, v, b, o, #[inline(always)] |x, y| $kernel($($arg,)+ x, y), add)
         };
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-    macro_rules! native_or_widened {
-        ($s:ident, $feature:ident, $dot:ident) => {
-            if let Some(native) = fairway_simd::$feature::new($s) {
-                native.vectorize(
-                    #[inline(always)]
-                    |token| {
-                        write_rows(
-                            m,
-                            v,
-                            b,
-                            o,
-                            #[inline(always)]
-                            |a, b| dot::$dot(token, a, b),
-                            add,
-                        )
-                    },
-                );
-            } else {
-                widened!($s);
-            }
-        };
-    }
-    fairytile::select_simd!(
-        s,
-        avx512 => native_or_widened!(s, Avx512Bf16, bf16_native_vector),
-        avx2 => widened!(s),
-        neon => native_or_widened!(s, NeonBf16, bf16_neon_vector),
-        wasm => widened!(s),
-        scalar => write_rows(m, v, b, o, dot::bf16_scalar, add),
-    );
+    dot::dispatch_bf16!(rows);
 });

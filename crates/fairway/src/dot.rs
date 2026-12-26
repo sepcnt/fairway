@@ -287,6 +287,42 @@ pub(crate) fn f16_vector<S: fairway_simd::Native>(s: S, a: &[F16], b: &[F16]) ->
 #[cfg(feature = "half")]
 use half::prelude::HalfFloatSliceExt;
 
+// Bind the selected token and kernel once, outside any matrix row loop.
+#[cfg(feature = "half")]
+macro_rules! dispatch_bf16 {
+    ($apply:ident) => {{
+        use super::dot;
+        use fearless_simd::Simd as _;
+        macro_rules! run {
+            ($s:ident) => {
+                $s.vectorize(#[inline(always)] || $apply!(dot::bf16_vector, $s))
+            };
+            ($s:ident, $feature:ident) => {
+                if let Some(bf) = fairway_simd::$feature::new($s) {
+                    bf.vectorize(#[inline(always)] |token| {
+                        $apply!(dot::bf16_native_vector, token.base(),
+                            #[inline(always)]
+                            |acc, x, y| token.dot_pairs(acc, x, y))
+                    })
+                } else {
+                    run!($s)
+                }
+            };
+        }
+        fairytile::select_simd!(
+            s,
+            avx512 => run!(s, Avx512Bf16),
+            avx2 => run!(s),
+            neon => run!(s, NeonBf16),
+            wasm => run!(s),
+            scalar => $apply!(dot::bf16_scalar),
+        )
+    }};
+}
+
+#[cfg(feature = "half")]
+pub(crate) use dispatch_bf16;
+
 /// Inner product of bfloat16 inputs, accumulated in single precision.
 ///
 /// Native BF16 paths use the hardware rounding and treatment of subnormal
@@ -295,27 +331,12 @@ use half::prelude::HalfFloatSliceExt;
 #[cfg(feature = "half")]
 pub fn bf16(a: &[Bf16], b: &[Bf16]) -> f32 {
     let n = a.len().min(b.len());
-    let (a, b) = (&a[..n], &b[..n]);
-    fairytile::select_simd!(
-        s,
-        avx512 => {
-            if let Some(bf) = fairway_simd::Avx512Bf16::new(s) {
-                bf.vectorize(#[inline(always)] |token| bf16_native_vector(token, a, b))
-            } else {
-                s.vectorize(#[inline(always)] || bf16_vector(s, a, b))
-            }
-        },
-        avx2 => s.vectorize(#[inline(always)] || bf16_vector(s, a, b)),
-        neon => {
-            if let Some(bf) = fairway_simd::NeonBf16::new(s) {
-                bf.vectorize(#[inline(always)] |token| bf16_neon_vector(token, a, b))
-            } else {
-                s.vectorize(#[inline(always)] || bf16_vector(s, a, b))
-            }
-        },
-        wasm => s.vectorize(#[inline(always)] || bf16_vector(s, a, b)),
-        scalar => bf16_scalar(a, b),
-    )
+    macro_rules! apply {
+        ($kernel:path $(, $arg:expr)*) => {
+            $kernel($($arg,)* &a[..n], &b[..n])
+        };
+    }
+    dispatch_bf16!(apply)
 }
 
 #[cfg(feature = "half")]
@@ -339,46 +360,23 @@ pub(crate) fn bf16_vector<S: fairway_simd::Native>(s: S, a: &[Bf16], b: &[Bf16])
     )
 }
 
-#[cfg(all(feature = "half", any(target_arch = "x86", target_arch = "x86_64")))]
-#[inline(always)]
-pub(crate) fn bf16_native_vector(token: fairway_simd::Avx512Bf16, a: &[Bf16], b: &[Bf16]) -> f32 {
-    accumulate_native_bf16(
-        token.base(),
-        a.reinterpret_cast(),
-        b.reinterpret_cast(),
-        #[inline(always)]
-        |acc, a, b| token.dot_pairs(acc, a, b),
-    )
-}
-
-#[cfg(all(feature = "half", target_arch = "aarch64"))]
-#[inline(always)]
-pub(crate) fn bf16_neon_vector(token: fairway_simd::NeonBf16, a: &[Bf16], b: &[Bf16]) -> f32 {
-    accumulate_native_bf16(
-        token.base(),
-        a.reinterpret_cast(),
-        b.reinterpret_cast(),
-        #[inline(always)]
-        |acc, a, b| token.dot_pairs(acc, a, b),
-    )
-}
-
+// Only the two hardware BF16 tokens supply a pairwise dot instruction.
 #[cfg(all(
     feature = "half",
     any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[inline(always)]
-fn accumulate_native_bf16<S: fairway_simd::Native>(
+pub(crate) fn bf16_native_vector<S: fairway_simd::Native>(
     s: S,
-    a: &[u16],
-    b: &[u16],
     dot_pairs: impl Fn(S::f32s, S::u16s, S::u16s) -> S::f32s,
+    a: &[Bf16],
+    b: &[Bf16],
 ) -> f32 {
     let zero = S::f32s::splat(s, 0.0);
     let [lo, hi] = accumulate_pairs(
         s,
-        a,
-        b,
+        a.reinterpret_cast(),
+        b.reinterpret_cast(),
         zero,
         #[inline(always)]
         |acc, x, y| dot_pairs(acc, s.load_u16_prefix(x), s.load_u16_prefix(y)),
