@@ -49,10 +49,15 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
             prefix.map(|p| &p.delay),
         );
         let tail = stripe.absorb_pair::<WIDE>(pair, input);
-        let mut pad = [0; STEP];
+        // Match the paired register width. A 16-byte-aligned frame can
+        // leave a spilled 32-byte word straddling a page on every step.
+        #[repr(align(32))]
+        struct Pad([u8; STEP]);
+        let mut storage = Pad([0; STEP]);
+        let pad = &mut storage.0;
         pad[..tail.len()].copy_from_slice(tail);
         pad[tail.len()] = 1;
-        stripe.step(pair, Stripe::load_pair(&pad));
+        stripe.step(pair, Stripe::load_pair(pad));
         let total = stripe.seal(pair, zero, zero, Self::ROUNDS, |i| {
             AesPairBlock::from_halves(&self.fin[0][i], &self.fin[1][i])
         });
