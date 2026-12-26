@@ -2,9 +2,11 @@
 //! memory operations take bounded slices and keep raw pointers inside the kernel.
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
+mod binary16;
 mod native;
 mod partition;
 mod word_table;
+pub use binary16::{round_f16, widen_f16};
 pub use native::Native;
 pub use partition::Partition;
 pub use word_table::{QwordTable, WordTable};

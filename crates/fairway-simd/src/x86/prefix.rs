@@ -2,7 +2,7 @@
 
 use super::arch::{self, _mm256_mask_loadu_epi32, _mm256_mask_storeu_epi32, _mm256_set1_epi32};
 
-use fearless_simd::{Avx512, i32x8, prelude::*, u8x64};
+use fearless_simd::{Avx2, Avx512, i32x8, prelude::*, u8x64, u16x16, u16x32};
 
 #[inline(always)]
 fn prefix_mask(len: usize) -> u8 {
@@ -37,6 +37,36 @@ pub fn store_i32x8_prefix(s: Avx512, values: i32x8<Avx512>, destination: &mut [i
     );
     store(s, values, destination);
 }
+
+fearless_simd::kernel!(
+    #[inline(always)]
+    pub(crate) fn load_u16x16_prefix(s: Avx2, src: &[u16]) -> u16x16<Avx2> {
+        let n = src.len().min(16);
+        let pairs = arch::_mm256_set1_epi32((n / 2) as i32);
+        let lanes = arch::_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        let mask = arch::_mm256_cmpgt_epi32(pairs, lanes);
+        // SAFETY: each enabled unaligned read covers a complete
+        // pair. A final odd halfword is loaded separately.
+        let mut data = unsafe { arch::_mm256_maskload_epi32(src.as_ptr().cast(), mask) };
+        if !n.is_multiple_of(2) {
+            let last = arch::_mm256_set1_epi32(i32::from(src[n - 1]));
+            data = arch::_mm256_or_si256(
+                data,
+                arch::_mm256_and_si256(last, arch::_mm256_cmpeq_epi32(lanes, pairs)),
+            );
+        }
+        data.simd_into(s)
+    }
+);
+
+fearless_simd::kernel!(
+    #[inline(always)]
+    pub(crate) fn load_u16x32_prefix(s: Avx512, src: &[u16]) -> u16x32<Avx512> {
+        let mask = ((1u64 << src.len().min(32)) - 1) as u32;
+        // SAFETY: the mask enables only live halfwords in the borrow.
+        unsafe { arch::_mm512_maskz_loadu_epi16(mask, src.as_ptr().cast()) }.simd_into(s)
+    }
+);
 
 const fn byte_mask(n: usize) -> u64 {
     assert!(n <= 64);

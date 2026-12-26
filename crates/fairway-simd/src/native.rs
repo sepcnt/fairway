@@ -1,8 +1,59 @@
 use crate::{QwordTable, WordTable, partition::partition_lanes};
 use fearless_simd::{i32x4, i32x8, i64x4, mask32x4, mask32x8, mask64x4, prelude::*};
 
+// Keep short 128-bit loads in registers rather than calling memcpy
+// with a run-time byte count.
+#[inline(always)]
+fn prefix<S: Simd, V: SimdBase<S, Element: Default>>(s: S, src: &[V::Element]) -> V {
+    if src.len() >= V::LEN {
+        return V::from_slice(s, &src[..V::LEN]);
+    }
+    let mut v = V::splat(s, V::Element::default());
+    let dst = v.as_mut_slice();
+    match src.len() {
+        0 => {}
+        1 => dst[0] = src[0],
+        2 => dst[..2].copy_from_slice(src),
+        3 => dst[..3].copy_from_slice(src),
+        4 => dst[..4].copy_from_slice(src),
+        5 => dst[..5].copy_from_slice(src),
+        6 => dst[..6].copy_from_slice(src),
+        7 => dst[..7].copy_from_slice(src),
+        n => dst[..n].copy_from_slice(src),
+    }
+    v
+}
+
 /// Native-width operations with portable defaults and backend-specific fast paths.
 pub trait Native: Simd {
+    /// Read up to one packet of halfwords, zeroing all unused lanes.
+    #[inline(always)]
+    fn load_u16_prefix(self, src: &[u16]) -> Self::u16s {
+        prefix(self, src)
+    }
+
+    /// Read up to one packet of words, zeroing all unused lanes.
+    #[inline(always)]
+    fn load_i32_prefix(self, src: &[i32]) -> Self::i32s {
+        prefix(self, src)
+    }
+
+    /// Load up to one packet of IEEE binary16 values in lane order, zeroing unused lanes.
+    #[inline(always)]
+    fn load_f16_pair(self, src: &[u16]) -> (Self::f32s, Self::f32s) {
+        let (lo, hi) = self.load_u16_prefix(src).widen();
+        (
+            crate::widen_f16::<Self, Self::f32s>(lo),
+            crate::widen_f16::<Self, Self::f32s>(hi),
+        )
+    }
+
+    /// Round a single f32 result to binary16, ties to even.
+    #[inline(always)]
+    fn demote_f16(self, x: f32) -> u16 {
+        crate::round_f16::<Self, _>(fearless_simd::f32x4::splat(self, x))[0] as u16
+    }
+
     /// Add signed products to a wrapping horizontal sum. Only the total
     /// across both accumulators is specified, not the grouping of lanes.
     #[inline(always)]
@@ -56,10 +107,63 @@ pub trait Native: Simd {
 mod x86 {
     use super::*;
     use crate::{partition::*, x86::arch::*};
-    use fearless_simd::{Avx2, Avx512, Sse2, Sse4_2, i16x16, i16x32, i64x8, u32x8, u32x16};
+    use fearless_simd::{
+        Avx2, Avx512, Sse2, Sse4_2, f32x8, f32x16, i16x16, i16x32, i64x8, u16x8, u16x16, u32x8,
+        u32x16,
+    };
+
+    macro_rules! convert_f16 {
+        ($token:ident, $packed:ident, $wide:ident, $convert:ident) => {
+            #[inline(always)]
+            fn load_f16_pair(self, src: &[u16]) -> (Self::f32s, Self::f32s) {
+                fearless_simd::kernel!(
+                    #[inline(always)]
+                    fn kernel(s: $token, src: &[u16]) -> ($wide<$token>, $wide<$token>) {
+                        let n = $packed::<$token>::LEN;
+                        // Feed conversions from two independent memory operands.
+                        let (lo, hi) = if src.len() >= 2 * n {
+                            (
+                                $packed::from_slice(s, &src[..n]),
+                                $packed::from_slice(s, &src[n..2 * n]),
+                            )
+                        } else {
+                            s.load_u16_prefix(src).split()
+                        };
+                        (
+                            $convert(lo.into()).simd_into(s),
+                            $convert(hi.into()).simd_into(s),
+                        )
+                    }
+                );
+                kernel(self, src)
+            }
+            #[inline(always)]
+            fn demote_f16(self, x: f32) -> u16 {
+                fearless_simd::kernel!(
+                    #[inline(always)]
+                    fn convert(_s: $token, x: f32) -> u16 {
+                        let h = _mm_cvtps_ph::<_MM_FROUND_TO_NEAREST_INT>(_mm_set_ss(x));
+                        _mm_cvtsi128_si32(h) as u16
+                    }
+                );
+                convert(self, x)
+            }
+        };
+    }
     impl Native for Sse2 {}
     impl Native for Sse4_2 {}
     impl Native for Avx2 {
+        #[inline(always)]
+        fn load_u16_prefix(self, src: &[u16]) -> Self::u16s {
+            crate::x86::load_u16x16_prefix(self, src)
+        }
+        #[inline(always)]
+        fn load_i32_prefix(self, src: &[i32]) -> Self::i32s {
+            crate::x86::load_i32x8_zero(self, src)
+        }
+
+        convert_f16!(Avx2, u16x8, f32x8, _mm256_cvtph_ps);
+
         #[inline(always)]
         fn mul_high_i16s(self, a: Self::i16s, b: Self::i16s) -> Self::i16s {
             fearless_simd::kernel!(
@@ -171,6 +275,17 @@ mod x86 {
     }
     impl Native for Avx512 {
         #[inline(always)]
+        fn load_u16_prefix(self, src: &[u16]) -> Self::u16s {
+            crate::x86::load_u16x32_prefix(self, src)
+        }
+        #[inline(always)]
+        fn load_i32_prefix(self, src: &[i32]) -> Self::i32s {
+            crate::x86::load_i32x16_prefix(self, src)
+        }
+
+        convert_f16!(Avx512, u16x16, f32x16, _mm512_cvtph_ps);
+
+        #[inline(always)]
         fn mul_high_i16s(self, a: Self::i16s, b: Self::i16s) -> Self::i16s {
             fearless_simd::kernel!(
                 #[inline(always)]
@@ -256,6 +371,36 @@ mod neon {
     use crate::partition::*;
     use fearless_simd::{Neon, u8x16, u8x32};
     impl Native for Neon {
+        #[inline(always)]
+        fn demote_f16(self, x: f32) -> u16 {
+            fearless_simd::kernel!(
+                #[inline(always)]
+                fn convert(_s: Neon, x: f32) -> u16 {
+                    use core::arch::aarch64::*;
+                    let h = vcvt_f16_f32(vdupq_n_f32(x));
+                    vget_lane_u16::<0>(vreinterpret_u16_f16(h))
+                }
+            );
+            convert(self, x)
+        }
+
+        #[inline(always)]
+        fn load_f16_pair(self, src: &[u16]) -> (Self::f32s, Self::f32s) {
+            use fearless_simd::{f32x4, u16x8};
+            fearless_simd::kernel!(
+                #[inline(always)]
+                fn kernel(s: Neon, bits: u16x8<Neon>) -> (f32x4<Neon>, f32x4<Neon>) {
+                    use core::arch::aarch64::*;
+                    let h = vreinterpretq_f16_u16(bits.into());
+                    (
+                        vcvt_f32_f16(vget_low_f16(h)).simd_into(s),
+                        vcvt_high_f32_f16(h).simd_into(s),
+                    )
+                }
+            );
+            kernel(self, self.load_u16_prefix(src))
+        }
+
         #[inline(always)]
         fn accumulate_i16_products(self, sum: &mut [Self::i32s; 2], a: Self::i16s, b: Self::i16s) {
             // Accumulate both halves independently via SMLAL and SMLAL2.
