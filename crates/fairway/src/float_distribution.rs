@@ -70,12 +70,25 @@ fn vector<S: Simd>(
 
 #[inline(always)]
 fn exact_store<S: Simd>(
-    _: S,
+    s: S,
     bytes: S::u8s,
     mask: <S::u8s as SimdBase<S>>::Mask,
     output: &mut [u8],
 ) -> (usize, &mut [u8]) {
     let count = mask.to_bitmask().count_ones() as usize;
+    if S::u8s::LEN == 16 {
+        if count == 0 {
+            return (0, output);
+        }
+        // Each full input block leaves room for a full output vector.
+        // Blend the untouched suffix instead of a variable-size memcpy.
+        let dst = &mut output[..S::u8s::LEN];
+        let lanes = S::u8s::from_fn(s, |i| i as u8);
+        let live = lanes.simd_lt(S::u8s::splat(s, count as u8));
+        live.select(bytes.compress(mask), S::u8s::from_slice(s, dst))
+            .store_slice(dst);
+        return (count, &mut output[count..]);
+    }
     let (prefix, rest) = output.split_at_mut(count);
     prefix.copy_from_slice(&bytes.compress(mask).as_slice()[..count]);
     (count, rest)

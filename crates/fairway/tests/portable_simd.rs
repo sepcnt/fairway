@@ -32,6 +32,23 @@ fn two_key_runs_can_end_inside_any_packet() {
 
 #[test]
 fn filter_preserves_byte_order_and_the_unused_suffix() {
+    // Exercise every output length in a 16-byte packet, including overlaps
+    // with the next packet and an exact-sized destination.
+    for live in 0..=16 {
+        let input: [f32; 48] = core::array::from_fn(|i| {
+            if (i * 7) % 16 < live {
+                (i + 2) as f32
+            } else {
+                0.0
+            }
+        });
+        let mut actual: [u8; 48] = core::array::from_fn(|i| i as u8);
+        let mut expected = actual;
+        let n = float_distribution::filter_scalar(&input, 1.0, &mut expected);
+        assert_eq!(float_distribution::filter(&input, 1.0, &mut actual), n);
+        assert_eq!(actual, expected);
+    }
+
     let input: Vec<_> = (0..513u32)
         .map(|i| f32::from_bits((i * 197) << 23))
         .collect();
