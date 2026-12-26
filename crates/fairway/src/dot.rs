@@ -440,7 +440,23 @@ fn split_bf16<S: fairway_simd::Native>(s: S, input: &[u16]) -> (S::f32s, S::f32s
 #[cfg(feature = "half")]
 #[inline(always)]
 fn promote_bf16<S: fairway_simd::Native>(s: S, input: &[u16]) -> (S::f32s, S::f32s) {
-    let (lo, hi) = s.load_u16_prefix(input).widen();
+    let lanes = if S::u16s::LEN == 8
+        && let &[a, b, c] = input
+    {
+        let first = bytemuck::cast([a, b]);
+        let second = bytemuck::cast([c, 0]);
+        S::u32s::from_slice(s, &[first, second, 0, 0]).bitcast::<S::u16s>()
+    } else if S::u16s::LEN == 8 && matches!(input.len(), 6 | 7) {
+        // For a short 128-bit packet, two overlapping loads cover the
+        // entire input. Shift duplicate halfwords out of the upper half.
+        let head = bytemuck::cast::<[u16; 4], u64>(*input.first_chunk().unwrap());
+        let last = bytemuck::cast::<[u16; 4], u64>(*input.last_chunk().unwrap());
+        let tail = (u64::from_le(last) >> (16 * (8 - input.len()))).to_le();
+        S::u64s::from_slice(s, &[head, tail]).bitcast::<S::u16s>()
+    } else {
+        s.load_u16_prefix(input)
+    };
+    let (lo, hi) = lanes.widen();
     (
         S::f32s::from_bits(lo << 16u32),
         S::f32s::from_bits(hi << 16u32),

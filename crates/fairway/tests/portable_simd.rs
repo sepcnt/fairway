@@ -280,3 +280,25 @@ fn half_dots_and_rows_use_the_common_prefix_in_single_precision() {
     b[2] = F16::NAN;
     assert!(dot::f16(&a, &b).is_nan());
 }
+
+#[cfg(feature = "half")]
+#[test]
+fn bf16_tail_keeps_lane_order_and_excludes_neighbors() {
+    use dot::Bf16;
+
+    for n in [3, 6, 7, 11, 14, 15] {
+        let mut x = [Bf16::NAN; 17];
+        let row = &mut x[1..=n];
+        for (i, v) in row.iter_mut().enumerate() {
+            *v = Bf16::from_f32((i + 1) as f32);
+        }
+        let ones = [Bf16::ONE; 15];
+        assert_eq!(dot::bf16(row, &ones[..n]), (n * (n + 1) / 2) as f32);
+        let mut basis = [0.0; 15];
+        for i in 0..n {
+            basis[i] = 1.0;
+            assert_eq!(dot::f32_bf16(&basis[..n], row), (i + 1) as f32);
+            basis[i] = 0.0;
+        }
+    }
+}
