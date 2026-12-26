@@ -163,7 +163,7 @@ macro_rules! row_kernel {
 macro_rules! float_product {
         ($name:ident, $kernel:ident, $add:expr) => {
             float_product!(
-                $name, $name, $name, $name, |s, a, b| dot::$kernel(s, a, b),
+                $name, $name, $name, $name, |s, a, b| dot::$kernel::<true, _>(s, a, b),
                 |a: &[$name], b: &[$name]| a.iter().zip(b).map(|(&a, &b)| a * b).sum(),
                 $add
             );
@@ -210,7 +210,7 @@ float_product!(
     dot::Bf16,
     f32,
     f32,
-    |s, mat, vec| dot::f32_bf16_vector(s, vec, mat),
+    |s, mat, vec| dot::f32_bf16_vector::<true, _>(s, vec, mat),
     |mat, vec| dot::f32_bf16_scalar(vec, mat),
     |a, &b| a + b
 );
@@ -221,7 +221,7 @@ product!(bf16, dot::Bf16, dot::Bf16, f32, |m, v, b, o| {
     macro_rules! rows {
             (simd $token:ident, $backend:ident) => {
                 row_kernel!($backend, $token, dot::Bf16, dot::Bf16, f32, (m, v, b, o),
-                    |s, x, y| dot::bf16_vector(s, x, y), |a, b| a + b.to_f32())
+                    |s, x, y| dot::bf16_vector::<true, _>(s, x, y), |a, b| a + b.to_f32())
             };
             ($kernel:path) => { write_rows(m, v, b, o, $kernel, add) };
             ($kernel:path, $($arg:expr),+) => {

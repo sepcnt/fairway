@@ -8,7 +8,7 @@ pub use half::{bf16 as Bf16, f16 as F16};
 // Pass the two slices directly through the target-feature boundary. Trim
 // them inside the kernel so the vector loops share a single trip count.
 macro_rules! dot_dispatch {
-    ($(#[$doc:meta])* $name:ident, $kernel:ident, $input:ty => $output:ty, $fallback:expr) => {
+    ($(#[$doc:meta])* $name:ident, $kernel:path, $input:ty => $output:ty, $fallback:expr) => {
         $(#[$doc])*
         #[inline]
         pub fn $name(a: &[$input], b: &[$input]) -> $output {
@@ -42,10 +42,10 @@ macro_rules! dot_dispatch {
 macro_rules! dot_kernel {
     ($(#[$doc:meta])* $name:ident, $vis:vis $kernel:ident, $lanes:ident, $indices:ident,
         $mac:expr, $scalar:expr) => {
-        dot_dispatch!($(#[$doc])* $name, $kernel, $name => $name, $scalar);
+        dot_dispatch!($(#[$doc])* $name, $kernel::<false, _>, $name => $name, $scalar);
 
         #[inline(always)]
-        $vis fn $kernel<S: fairway_simd::Native>(s: S, a: &[$name], b: &[$name]) -> $name {
+        $vis fn $kernel<const ROW: bool, S: fairway_simd::Native>(s: S, a: &[$name], b: &[$name]) -> $name {
             let lanes = S::$lanes::LEN;
             if a.len() < lanes {
                 // Double precision has too few lanes to amortize a masked load.
@@ -66,13 +66,23 @@ macro_rules! dot_kernel {
             }
             let mut sums = [zero; 4];
             let (mut x, mut y) = (a, b);
+            macro_rules! group {
+                () => {{
+                    for (i, sum) in sums.iter_mut().enumerate() {
+                        let offset = i * lanes;
+                        *sum = ($mac)(load(s, &x[offset..]), load(s, &y[offset..]), *sum);
+                    }
+                    x = &x[4 * lanes..];
+                    y = &y[4 * lanes..];
+                }};
+            }
+            // MatVec can keep these eight vector loads live across rows.
+            if ROW && x.len() >= 8 * lanes {
+                group!();
+                group!();
+            }
             while x.len() >= 4 * lanes {
-                for (i, sum) in sums.iter_mut().enumerate() {
-                    let offset = i * lanes;
-                    *sum = ($mac)(load(s, &x[offset..]), load(s, &y[offset..]), *sum);
-                }
-                x = &x[4 * lanes..];
-                y = &y[4 * lanes..];
+                group!();
             }
             // At most three complete vectors are left.
             for _ in 0..3 {
@@ -286,7 +296,7 @@ pub(crate) fn f16_scalar(a: &[F16], b: &[F16]) -> F16 {
 #[cfg(feature = "half")]
 #[inline(always)]
 pub(crate) fn f16_vector<S: fairway_simd::Native>(s: S, a: &[F16], b: &[F16]) -> F16 {
-    let sum = accumulate_promoted(
+    let sum = accumulate_promoted::<false, _, _>(
         s,
         a.reinterpret_cast(),
         b.reinterpret_cast(),
@@ -344,7 +354,7 @@ pub fn bf16(a: &[Bf16], b: &[Bf16]) -> f32 {
     let n = a.len().min(b.len());
     macro_rules! apply {
         (simd $s:ident, $backend:ident) => {
-            $s.vectorize(#[inline(always)] || bf16_vector($s, &a[..n], &b[..n]))
+            $s.vectorize(#[inline(always)] || bf16_vector::<false, _>($s, &a[..n], &b[..n]))
         };
         ($kernel:path $(, $arg:expr)*) => {
             $kernel($($arg,)* &a[..n], &b[..n])
@@ -364,8 +374,12 @@ pub(crate) fn bf16_scalar(a: &[Bf16], b: &[Bf16]) -> f32 {
 
 #[cfg(feature = "half")]
 #[inline(always)]
-pub(crate) fn bf16_vector<S: fairway_simd::Native>(s: S, a: &[Bf16], b: &[Bf16]) -> f32 {
-    accumulate_promoted(
+pub(crate) fn bf16_vector<const ROW: bool, S: fairway_simd::Native>(
+    s: S,
+    a: &[Bf16],
+    b: &[Bf16],
+) -> f32 {
+    accumulate_promoted::<ROW, _, _>(
         s,
         a.reinterpret_cast(),
         b.reinterpret_cast(),
@@ -387,7 +401,7 @@ pub(crate) fn bf16_native_vector<S: fairway_simd::Native>(
     b: &[Bf16],
 ) -> f32 {
     let zero = S::f32s::splat(s, 0.0);
-    let [lo, hi] = accumulate_pairs(
+    let [lo, hi] = accumulate_pairs::<false, _, _, _>(
         s,
         a.reinterpret_cast(),
         b.reinterpret_cast(),
@@ -405,7 +419,7 @@ pub fn f32_bf16(a: &[f32], b: &[Bf16]) -> f32 {
     let (a, b) = (&a[..n], &b[..n]);
     fairytile::select_simd!(
         s,
-        simd => s.vectorize(#[inline(always)] || f32_bf16_vector(s, a, b)),
+        simd => s.vectorize(#[inline(always)] || f32_bf16_vector::<false, _>(s, a, b)),
         scalar => f32_bf16_scalar(a, b),
     )
 }
@@ -418,8 +432,12 @@ pub(crate) fn f32_bf16_scalar(a: &[f32], b: &[Bf16]) -> f32 {
 
 #[cfg(feature = "half")]
 #[inline(always)]
-pub(crate) fn f32_bf16_vector<S: fairway_simd::Native>(s: S, a: &[f32], b: &[Bf16]) -> f32 {
-    accumulate_promoted(s, a, b.reinterpret_cast(), load_f32_pair, promote_bf16)
+pub(crate) fn f32_bf16_vector<const ROW: bool, S: fairway_simd::Native>(
+    s: S,
+    a: &[f32],
+    b: &[Bf16],
+) -> f32 {
+    accumulate_promoted::<ROW, _, _>(s, a, b.reinterpret_cast(), load_f32_pair, promote_bf16)
 }
 
 #[cfg(feature = "half")]
@@ -478,7 +496,7 @@ fn load_f32_pair<S: fairway_simd::Native>(s: S, input: &[f32]) -> (S::f32s, S::f
 
 #[cfg(feature = "half")]
 #[inline(always)]
-fn accumulate_promoted<S: fairway_simd::Native, A>(
+fn accumulate_promoted<const ROW: bool, S: fairway_simd::Native, A>(
     s: S,
     a: &[A],
     b: &[u16],
@@ -486,7 +504,7 @@ fn accumulate_promoted<S: fairway_simd::Native, A>(
     load_b: impl Fn(S, &[u16]) -> (S::f32s, S::f32s),
 ) -> f32 {
     let zero = S::f32s::splat(s, 0.0);
-    let [[a0, a1], [a2, a3]] = accumulate_pairs(
+    let [[a0, a1], [a2, a3]] = accumulate_pairs::<ROW, _, _, _>(
         s,
         a,
         b,
@@ -503,9 +521,10 @@ fn accumulate_promoted<S: fairway_simd::Native, A>(
 
 // Both hardware pairwise dot products and widened FMAs consume one packed
 // packet per step. Keep the last full packet distinct from a zero-filled tail.
+// In debug builds keep the tail cases out of the 64 inlined MatVec widths.
 #[cfg(feature = "half")]
-#[inline(always)]
-fn accumulate_pairs<S: fairway_simd::Native, A, R: Copy>(
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn accumulate_pairs<const ROW: bool, S: fairway_simd::Native, A, R: Copy>(
     _s: S,
     a: &[A],
     b: &[u16],
@@ -516,11 +535,22 @@ fn accumulate_pairs<S: fairway_simd::Native, A, R: Copy>(
     let (mut lo, mut hi) = (zero, zero);
     let mut aa = a.chunks_exact(2 * lanes);
     let mut bb = b.chunks_exact(2 * lanes);
+    macro_rules! group {
+        ($a:expr, $b:expr) => {{
+            let (a0, a1) = $a.split_at(lanes);
+            let (b0, b1) = $b.split_at(lanes);
+            lo = step(lo, a0, b0);
+            hi = step(hi, a1, b1);
+        }};
+    }
+    // Expose a fixed prefix to the outer row loop, even for dynamic widths.
+    if ROW && lanes == 8 && a.len() >= 64 {
+        for _ in 0..4 {
+            group!(aa.next().unwrap(), bb.next().unwrap());
+        }
+    }
     for (a, b) in aa.by_ref().zip(bb.by_ref()) {
-        let (a0, a1) = a.split_at(lanes);
-        let (b0, b1) = b.split_at(lanes);
-        lo = step(lo, a0, b0);
-        hi = step(hi, a1, b1);
+        group!(a, b);
     }
     let (mut x, mut y) = (aa.remainder(), bb.remainder());
     if x.len() >= lanes {
@@ -528,7 +558,19 @@ fn accumulate_pairs<S: fairway_simd::Native, A, R: Copy>(
         x = &x[lanes..];
         y = &y[lanes..];
     }
-    if !x.is_empty() {
+    // Dispatch once for both prefixes instead of choosing each load separately.
+    if lanes == 8 {
+        macro_rules! tail {
+            ($($n:literal),+) => {
+                match x.len() {
+                    0 => hi,
+                    $($n => step(hi, &x[..$n], &y[..$n]),)+
+                    _ => unreachable!(),
+                }
+            };
+        }
+        hi = tail!(1, 2, 3, 4, 5, 6, 7);
+    } else if !x.is_empty() {
         hi = step(hi, x, y);
     }
     [lo, hi]
