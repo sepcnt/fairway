@@ -92,11 +92,17 @@ fn write_rows<A, B, R: Copy>(
             }
         };
     }
-    if size_of::<R>() >= 4
+    // Extend f32 outputs through 32 columns and one past each group.
+    // Doing this for f64 can push its existing kernels out of line.
+    if size_of::<R>() == 4
         && fixed_rows!(
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 31, 32, 39, 40, 47, 48,
-            55, 56, 63, 64
+            17, 18, 19, 20, 21, 22, 25, 26, 27, 28, 29, 30, 33, 41, 49, 57
         )
+        || size_of::<R>() >= 4
+            && fixed_rows!(
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 31, 32, 39, 40, 47,
+                48, 55, 56, 63, 64
+            )
     {
         if let Some(bias) = bias {
             for (dst, bias) in output.iter_mut().zip(bias) {
