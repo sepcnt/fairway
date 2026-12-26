@@ -182,7 +182,13 @@ pub(in crate::btree) fn bounds<
                     tail = rest;
                     for group in groups {
                         let words = group.map(TreeKey::storage);
-                        for (route, word) in visit_bound_group(s, branch, &words).into_iter().zip(words) {
+                        // Consume the original keys alongside their routes. Moving the
+                        // expanded array into zip can spill a vector across a page.
+                        let routes = route_group_with::<K, _, _, false, 8>(
+                            s, branch, &words, CompactBoundRoute::new,
+                        );
+                        for (route, &key) in routes.iter().zip(group) {
+                            let word = key.storage();
                             let slot = leaf_bound::<K, V, _>(s, route.leaf, word, UPPER);
                             f(Cursor::from_leaf_route(root, route.leaf, slot, || {
                                 route.successor()
@@ -203,8 +209,7 @@ pub(in crate::btree) fn bounds<
     )
 }
 
-// The visitor returns its routes from an out-of-line group. Carry
-// just the next slot's address, and load that child only on a leaf end.
+// Carry only the next slot's address. Load the child only on a leaf end.
 #[derive(Clone, Copy)]
 struct CompactBoundRoute<'a> {
     leaf: &'a Leaf,
@@ -224,18 +229,6 @@ impl<'a> CompactBoundRoute<'a> {
     fn successor(self) -> Option<&'a Leaf> {
         self.next?.as_deref()
     }
-}
-
-#[inline(never)]
-fn visit_bound_group<'a, K: TreeKey, S: Simd>(
-    s: S,
-    branch: &'a Branch<K>,
-    keys: &[u64; 8],
-) -> [CompactBoundRoute<'a>; 8] {
-    s.vectorize(
-        #[inline(always)]
-        || route_group_with::<K, S, _, false, 8>(s, branch, keys, CompactBoundRoute::new),
-    )
 }
 
 // Select the wider pipeline by lane shape, not by host model or key data.

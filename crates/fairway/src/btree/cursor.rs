@@ -95,6 +95,19 @@ impl<'a, K: TreeKey> Path<'a, K> {
         }
         self.cross_parent(backwards)
     }
+    // Nearby siblings are individually allocated. Fetch the value column
+    // along with the header; a header-only hint misses most of a full walk.
+    #[inline(always)]
+    pub(super) fn prefetch_sibling(&self) {
+        use zerocopy::IntoBytes;
+
+        if let Some(Some(leaf)) = self.siblings.leaves.get(self.siblings.slot + 2) {
+            for line in leaf.as_bytes().chunks_exact(64) {
+                fearless_simd::prefetch_read(&line[0]);
+            }
+        }
+    }
+
     #[inline(never)]
     fn cross_parent(&mut self, backwards: bool) -> Option<&'a Leaf> {
         for i in (0..self.depth).rev() {

@@ -104,3 +104,18 @@ fn grouped_visitors_preserve_order_across_levels_and_tail() {
     assert!(upper.into_iter().eq(expected_upper));
     assert!(found.into_iter().eq(expected_found));
 }
+
+#[test]
+fn grouped_bounds_use_signed_storage_order_in_full_groups_and_tail() {
+    let keys: Vec<i32> = (-1200..=1200).map(|i| i * 3).collect();
+    let set = BTreeSet::from_sorted(&keys).unwrap();
+    let group = [i32::MAX, -1, 0, 1, -3600, 3600, i32::MIN, -3];
+    let queries: Vec<_> = group.into_iter().cycle().take(19).collect();
+    let mut upper = Vec::new();
+    set.visit_upper_bounds(&queries, |entry| upper.push(entry));
+    assert!(
+        upper.into_iter().eq(queries
+            .iter()
+            .map(|q| keys.get(keys.partition_point(|k| k <= q)).copied()))
+    );
+}

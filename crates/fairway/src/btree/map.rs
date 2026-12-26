@@ -365,7 +365,12 @@ pub struct Iter<'a, K: TreeKey, V: TreeValue> {
 
 impl<'a, K: TreeKey, V: TreeValue> Iter<'a, K, V> {
     #[inline(always)]
-    fn fold_leaves<B>(&mut self, mut acc: B, mut f: impl FnMut(B, (K, V)) -> B) -> B {
+    fn fold_leaves<B>(
+        &mut self,
+        mut acc: B,
+        mut f: impl FnMut(B, (K, V)) -> B,
+        prefetch: bool,
+    ) -> B {
         // Only the two claimed endpoints can be partially consumed.
         // Every leaf between them starts at slot zero.
         if let Some(front) = &mut self.front {
@@ -376,6 +381,9 @@ impl<'a, K: TreeKey, V: TreeValue> Iter<'a, K, V> {
                 let leaf = path.adjacent(false).expect("unclaimed leaf");
                 let mut run = LeafRun::new::<K>(leaf, 0);
                 self.middle -= run.len();
+                if prefetch {
+                    path.prefetch_sibling();
+                }
                 acc = run.fold_remaining::<K, _>(acc, &mut f);
             }
         }
@@ -420,10 +428,14 @@ impl<K: TreeKey, V: TreeValue> Iterator for Iter<'_, K, V> {
     #[inline(always)]
     fn fold<B, F: FnMut(B, Self::Item) -> B>(mut self, init: B, f: F) -> B {
         use fearless_simd::Simd;
+        // On AVX2 the loop-carried reduction benefits from fetching two
+        // leaves ahead. Unit folds (for_each) already overlap the loads.
         fairytile::select_simd!(
             s,
-            simd => s.vectorize(#[inline(always)] move || self.fold_leaves(init, f)),
-            scalar => self.fold_leaves(init, f),
+            avx512 => s.vectorize(#[inline(always)] move || self.fold_leaves(init, f, false)),
+            avx2 => s.vectorize(#[inline(always)] move || self.fold_leaves(init, f, size_of::<B>() != 0)),
+            portable => s.vectorize(#[inline(always)] move || self.fold_leaves(init, f, false)),
+            scalar => self.fold_leaves(init, f, false),
         )
     }
 

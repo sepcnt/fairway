@@ -2,7 +2,7 @@ use std::{hint::black_box as bb,time::Instant};
 fn time(name:&str,n:usize,f:&[&dyn Fn()->u64], count:usize){
     let expected=f[0]();
     for func in f {assert_eq!(func(),expected);}
-    for r in 0..(4+10){
+    for r in 0..(4+12){
         let mut ts=vec![0.;f.len()];
         for j in 0..f.len(){
             let i=(r/2+if r%2==0{j}else{f.len()-j-1})%f.len();
@@ -17,14 +17,14 @@ fn time(name:&str,n:usize,f:&[&dyn Fn()->u64], count:usize){
     }
 }
 fn main(){
-    for n in [10_000usize,70_000,300_000,1_000_000,4_000_000] {
+    for n in [10_000usize,30_000,70_000,100_000,300_000,700_000,1_000_000,2_000_000,4_000_000] {
         let keys:Vec<u64>=(1..=n as u64).map(|i|i*10).collect();
         let values:Vec<f64>=keys.iter().map(|k|(k*10) as f64).collect();
         let mut seed=0x94951da4c281u64;
         let queries:Vec<u64>=(0..65536).map(|_|{seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;seed%((n as u64+1)*10)}).collect();
         let q=&queries;
         let pairs:Vec<_>=keys.iter().copied().zip(values.iter().copied()).collect();
-        let passes=(2500000/n).max(2);
+        let passes=(7000000/n).max(4);
         let tree_set=tree::BTreeSet::from_sorted(&keys).unwrap(); let tree_map=tree::BTreeMap::from_sorted(&pairs).unwrap();
         use fearless_simd::Simd;
 macro_rules! walk {
@@ -38,18 +38,14 @@ macro_rules! walk {
     (@ prev, $tree:ident, $sum:ident) => {$sum=$tree.iter().previous($sum, |a,(k,v)|a+(k as u64+v as u64))};
     (@ caller, $tree:ident, $sum:ident) => {$sum=$tree.iter().caller($sum, |a,(k,v)|a+(k as u64+v as u64))};
     (@ oldtarget, $tree:ident, $sum:ident) => {$sum=$tree.iter().oldtarget($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ full, $tree:ident, $sum:ident) => {$sum=$tree.iter().full($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ early, $tree:ident, $sum:ident) => {$sum=$tree.iter().early($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ peeled, $tree:ident, $sum:ident) => {$sum=$tree.iter().peeled($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ chunked, $tree:ident, $sum:ident) => {$sum=$tree.iter().chunked($sum, |a,(k,v)|a+(k as u64+v as u64))};
     (@ visit, $tree:ident, $sum:ident) => {$tree.iter().for_each(|(k,v)|$sum+=k as u64+v as u64)};
     (@ full, $tree:ident, $sum:ident) => {fairytile::select_simd!(s, simd=>s.vectorize(#[inline(always)] || {walk!(@ next,$tree,$sum);}), scalar=>{walk!(@ next,$tree,$sum);})};
 }
 
-time("walk",n,&[walk!(tree_map,fold),walk!(tree_map,prev),walk!(tree_map,visit),walk!(tree_map,full),walk!(tree_map,early),walk!(tree_map,peeled),walk!(tree_map,chunked)],n*passes);
+time("walk",n,&[walk!(tree_map,caller),walk!(tree_map,prev),walk!(tree_map,fold),walk!(tree_map,visit)],n*passes);
 let narrow:Vec<u32>=keys.iter().map(|&v|v as u32).collect();
 let vs:Vec<u64>=values.iter().map(|&v|v as u64).collect();
 let nm=tree::BTreeMap::build_columns(&narrow,&vs,1.0);
-time("u64",n,&[walk!(nm,fold),walk!(nm,prev),walk!(nm,visit),walk!(nm,full),walk!(nm,early),walk!(nm,peeled),walk!(nm,chunked)],n*passes);
+time("u64",n,&[walk!(nm,caller),walk!(nm,prev),walk!(nm,fold),walk!(nm,visit)],n*passes);
     }
 }
