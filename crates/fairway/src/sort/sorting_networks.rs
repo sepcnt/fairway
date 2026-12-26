@@ -1,10 +1,7 @@
 //! Single-lane base cases from Highway's sorting_networks-inl.h. Sort each
 //! column, then mirror-merge adjacent groups of columns.
 
-use fairytile::{
-    network::{KeyLanes, NetworkLanes},
-    register::compare_exchange_xor as pair,
-};
+use fairytile::network::{KeyLanes, NetworkLanes};
 use fearless_simd::prelude::*;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use fearless_simd::{Avx2, Avx512, i32x8, i32x16, mask32x16};
@@ -109,13 +106,14 @@ pub(super) fn sort_two_order<S: Simd, V: SimdBase<S, Element: KeyLane>>(
     order: super::Order,
 ) -> V {
     crate::sort::order::with_order!(order, DESC => {
-        pair::<S, V, 1, DESC>(row)
+        fairytile::register::compare_exchange_xor::<S, V, 1, DESC>(row)
     })
 }
 
 #[cfg(any(feature = "half", target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn sort_four<S: Simd, V: SimdBase<S, Element: KeyLane>, const DESC: bool>(row: V) -> V {
+    use fairytile::register::compare_exchange_xor as pair;
     // Upstream layers (0,2)(1,3), then (0,1)(2,3), then only (1,2).
     let row = pair::<S, V, 1, DESC>(pair::<S, V, 2, DESC>(row));
     let middle = V::Mask::from_bitmask(row.token(), 0b0110);

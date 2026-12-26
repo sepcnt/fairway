@@ -20,7 +20,7 @@ pub(in crate::sort) fn partition_u32(
         s,
         avx2 => Some(partition_blocks(s, xs, pivot, order)),
         portable => Some(partition_blocks(s, xs, pivot, order)),
-        scalar => { let _ = (pivot, order); None },
+        scalar => None,
     )
 }
 

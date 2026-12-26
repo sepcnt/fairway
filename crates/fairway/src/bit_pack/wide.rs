@@ -77,7 +77,8 @@ macro_rules! wide_api {
                     wide_scalar::<INVERSE, _, _>(input, output, lanes, blocks, packing, plan)
                 };
                 ($token:ident, $backend:ident, $row:ident) => {{
-                    fearless_simd::kernel!(
+                    typed_kernel!(
+                        $backend,
                         #[inline(always)]
                         fn run<const BITS: usize, const INVERSE: bool, const DELTA: bool>(
                             s: $backend,
@@ -86,7 +87,7 @@ macro_rules! wide_api {
                             blocks: usize,
                             reference: $ty,
                         ) -> Option<()> {
-                            type Row = <$ty as Word>::$row<fearless_simd::$backend>;
+                            type Row = <$ty as Word>::$row<typed_kernel!(@type $backend)>;
                             for (a, b) in
                                 block_pairs(input, output, Row::LEN, blocks, BITS, INVERSE)?
                             {

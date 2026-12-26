@@ -338,10 +338,7 @@ fn unique_avx512_qwords(s: fearless_simd::Avx512, input: &mut [u64]) -> usize {
     unique_shifted_from::<_, u64x8<_>, { LANES - 1 }>(s, input, read, written, previous)
 }
 
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
 #[inline(always)]
 fn unique_128_bytes<S: Simd>(s: S, input: &mut [u8]) -> usize {
     use fearless_simd::u8x16;
@@ -400,10 +397,7 @@ fn unique_128_bytes<S: Simd>(s: S, input: &mut [u8]) -> usize {
     unique_shifted_from::<_, u8x16<_>, { LANES - 1 }>(s, input, read, written, previous)
 }
 
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
 #[inline(always)]
 fn unique_128_runs<S: Simd, V, W, const BLOCK: usize, const SHIFT: usize>(
     s: S,

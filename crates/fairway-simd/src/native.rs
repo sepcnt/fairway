@@ -446,3 +446,6 @@ mod neon {
 }
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 impl Native for fearless_simd::WasmSimd128 {}
+
+#[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
+impl Native for fearless_simd::Fallback {}

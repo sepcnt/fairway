@@ -14,7 +14,7 @@ macro_rules! dot_dispatch {
         pub fn $name(a: &[$input], b: &[$input]) -> $output {
             macro_rules! run {
                 ($token:ident, $backend:ident) => {{
-                    fearless_simd::kernel!(
+                    typed_kernel!($backend,
                         #[inline(always)]
                         fn run(s: $backend, a: &[$input], b: &[$input]) -> $output {
                             let n = a.len().min(b.len());
@@ -29,7 +29,7 @@ macro_rules! dot_dispatch {
                 avx512 => run!(s, Avx512),
                 avx2 => run!(s, Avx2),
                 neon => run!(s, Neon),
-                wasm => run!(s, WasmSimd128),
+                portable => run!(s, Portable),
                 scalar => ($fallback)(a, b),
             )
         }
@@ -158,7 +158,7 @@ pub fn u8(a: &[u8], b: &[u8]) -> u32 {
                 s.vectorize(#[inline(always)] || accumulate_u8(s, a, b))
             }
         },
-        wasm => s.vectorize(#[inline(always)] || accumulate_u8(s, a, b)),
+        portable => s.vectorize(#[inline(always)] || accumulate_u8(s, a, b)),
         scalar => u8_scalar(a, b),
     )
 }
@@ -335,7 +335,7 @@ macro_rules! dispatch_bf16 {
             avx512 => run!(s, Avx512, Avx512Bf16),
             avx2 => run!(s, Avx2),
             neon => run!(s, Neon, NeonBf16),
-            wasm => run!(s, WasmSimd128),
+            portable => run!(s, Portable),
             scalar => $apply!(dot::bf16_scalar),
         )
     }};

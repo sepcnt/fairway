@@ -36,7 +36,7 @@ pub(in crate::sort) fn partition<const EQUAL_BAND: bool>(
         )),
         avx2 => Some(vectorize::<_, Avx2Tail, EQUAL_BAND>(s, keys, pivot, order)),
         portable => Some(vectorize::<_, PortableTail, EQUAL_BAND>(s, keys, pivot, order)),
-        scalar => { let _ = (keys, pivot, order); None },
+        scalar => None,
     )
 }
 
@@ -447,7 +447,7 @@ pub(in crate::sort) fn network_only(keys: &mut [i64], order: Order) -> bool {
             fairway_simd::x86::compare_exchange_i64_pair_avx2(s, pair, desc)
         }) || network_for::<_, i64x4<_>, CappedBaseCase64>(s, keys, order),
         portable => network_for::<_, i64x4<_>, CappedBaseCase64>(s, keys, order),
-        scalar => { let _ = (keys, order); false },
+        scalar => false,
     )
 }
 
@@ -699,7 +699,7 @@ fn vector_order_at_level<const GROUP: u32, const SELECT: bool>(
             order_narrow::<_, i64x4<_>, PortableTail, CappedBaseCase64, GROUP>(s, keys, order, rank);
             true
         },
-        scalar => { let _ = (keys, order, rank); false },
+        scalar => false,
     )
 }
 

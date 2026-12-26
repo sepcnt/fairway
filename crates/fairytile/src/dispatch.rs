@@ -21,10 +21,12 @@ pub enum Tier {
 // for kernels: building a Tier and immediately matching it can leave a
 // redundant discriminant remap in optimized code.
 /// Select a typed kernel with the native, forced-AVX2 or scalar policy.
-/// Only the matching target's kernel expressions are compiled. Use `simd`
+/// Only the matching target's kernel expressions are emitted. Use `simd`
 /// for a generic kernel shared by all vector backends.
 /// Omit the AVX-512 arm for an AVX2-width kernel, or use `portable`
-/// for the same Neon and Wasm body. Supply `level` if already detected.
+/// for the same Neon and Wasm body. After an explicit neon arm, use
+/// portable for a generic kernel or wasm for a SIMD128-specific one.
+/// Supply `level` if already detected.
 #[macro_export]
 macro_rules! select_simd {
     ($token:ident,
@@ -52,7 +54,7 @@ macro_rules! select_simd {
             $(avx512 => $avx512,)?
             avx2 => $avx2,
             neon => $portable,
-            wasm => $portable,
+            portable => $portable,
             scalar => $scalar,
         )
     };
@@ -61,7 +63,7 @@ macro_rules! select_simd {
         $(avx512 => $avx512:expr,)?
         avx2 => $avx2:expr,
         neon => $neon:expr,
-        wasm => $wasm:expr,
+        $kind:ident => $wasm:expr,
         scalar => $scalar:expr $(,)?) => {{
         let level = $crate::select_simd!(@level $($level)?);
         '__fairytile_tier: {
@@ -78,17 +80,38 @@ macro_rules! select_simd {
             if let Some($token) = level.as_neon() {
                 break '__fairytile_tier $neon;
             }
-            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            if let Some($token) = level.as_wasm_simd128() {
-                break '__fairytile_tier $wasm;
-            }
+            $crate::select_simd!(@$kind level, $token, '__fairytile_tier, $wasm);
             let _ = level;
             $scalar
         }
     }};
+    (@wasm $level:ident, $token:ident, $exit:lifetime, $body:expr) => {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if let Some($token) = $level.as_wasm_simd128() {
+            break $exit $body;
+        }
+    };
+    (@portable $level:ident, $token:ident, $exit:lifetime, $body:expr) => {
+        // Wasm chooses its backend at compile time. Keep the portable
+        // expression type-checked against Fallback without instantiating
+        // scalarized vector kernels, even in unoptimized builds.
+        #[cfg(target_arch = "wasm32")]
+        if cfg!(target_feature = "simd128")
+            && let $crate::dispatch::PortableLevel($token) = $level
+        {
+            break $exit $body;
+        }
+    };
     (@level $level:expr) => { $level };
     (@level) => { $crate::dispatch::backend::Level::new() };
 }
+
+#[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
+#[doc(hidden)]
+pub use backend::{Fallback as Portable, Level::Fallback as PortableLevel};
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[doc(hidden)]
+pub use backend::{Level::WasmSimd128 as PortableLevel, WasmSimd128 as Portable};
 
 #[doc(hidden)]
 pub const FORCE_AVX2: bool = cfg!(feature = "internal-force-avx2");

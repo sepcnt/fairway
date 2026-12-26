@@ -1,11 +1,5 @@
 //! Iguana ANS32 frequency model and dense decoding table.
 
-#[cfg(any(
-    target_arch = "x86",
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
 mod packet;
 
 const SCALE: u32 = 12;

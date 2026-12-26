@@ -1,5 +1,19 @@
 //! Safe, runtime-dispatched counterparts to Highway contrib algorithms.
 #![forbid(unsafe_code)]
+
+// Static backends need no target-feature trampoline.
+macro_rules! typed_kernel {
+    (@type Portable) => { fairytile::dispatch::Portable };
+    (@type $backend:ident) => { fearless_simd::$backend };
+    (Portable, $kernel:item) => {
+        use fairytile::dispatch::Portable;
+        $kernel
+    };
+    ($backend:ident, $($kernel:tt)*) => {
+        fearless_simd::kernel!($($kernel)*);
+    };
+}
+
 pub mod algo;
 pub mod base64;
 pub mod bit_pack;

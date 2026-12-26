@@ -142,7 +142,8 @@ macro_rules! product {
 macro_rules! row_kernel {
     ($backend:ident, $token:ident, $mat:ty, $vec:ty, $out:ty,
             ($m:ident, $v:ident, $b:ident, $o:ident), |$s:ident, $x:ident, $y:ident| $dot:expr, $add:expr) => {{
-        fearless_simd::kernel!(
+        typed_kernel!(
+            $backend,
             #[inline(always)]
             fn run($s: $backend, m: &[$mat], v: &[$vec], b: Option<&[$vec]>, o: &mut [$out]) {
                 write_rows(
@@ -182,7 +183,7 @@ macro_rules! float_product {
                     avx512 => run!(s, Avx512),
                     avx2 => run!(s, Avx2),
                     neon => run!(s, Neon),
-                    wasm => run!(s, WasmSimd128),
+                    portable => run!(s, Portable),
                     scalar => write_rows(m, v, b, o, $scalar, $add),
                 );
             });

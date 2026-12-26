@@ -12,12 +12,12 @@ macro_rules! dispatch_rows {
             avx512 => dispatch_rows!(@on $ty, $lanes, $run, s, Avx512),
             avx2 => dispatch_rows!(@on $ty, $lanes, $run, s, Avx2),
             neon => dispatch_rows!(@on $ty, $lanes, $run, s, Neon),
-            wasm => dispatch_rows!(@on $ty, $lanes, $run, s, WasmSimd128),
+            portable => dispatch_rows!(@on $ty, $lanes, $run, s, Portable),
             scalar => $run!(),
         )
     };
     (@on $ty:ty, $lanes:expr, $run:ident, $s:ident, $backend:ident) => {{
-        let native = <fearless_simd::$backend as fearless_simd::Simd>::u8s::LEN;
+        let native = <typed_kernel!(@type $backend) as fearless_simd::Simd>::u8s::LEN;
         match $lanes.checked_mul(size_of::<$ty>())? {
             16 => $run!($s, $backend, V128),
             32 if native >= 32 => $run!($s, $backend, V256),

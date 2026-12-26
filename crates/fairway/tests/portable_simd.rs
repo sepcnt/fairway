@@ -1,6 +1,23 @@
 use fairway::{algo, dot, float_distribution};
 
 #[test]
+fn portable_dispatch_does_not_emulate_vector_kernels_on_scalar_targets() {
+    use fairytile::dispatch::Tier;
+    use fearless_simd::Simd;
+
+    let selected = fairytile::select_simd!(
+        s,
+        simd => Some(s.level().is_fallback()),
+        scalar => None,
+    );
+    if matches!(Tier::best(), Tier::Scalar) {
+        assert_eq!(selected, None);
+    } else {
+        assert_eq!(selected, Some(false));
+    }
+}
+
+#[test]
 fn two_key_runs_can_end_inside_any_packet() {
     fn check<T: algo::UniqueElement + From<u8> + std::fmt::Debug>() {
         for len in [0, 1, 7, 16, 31, 32, 33, 63, 64, 65, 127, 193] {

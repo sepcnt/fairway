@@ -170,7 +170,8 @@ macro_rules! narrow {
                     narrow_scalar::<$ty, INVERSE>(input, output, lanes, blocks, BITS, routes)
                 };
                 ($token:ident, $backend:ident, $row:ident) => {{
-                    fearless_simd::kernel!(
+                    typed_kernel!(
+                        $backend,
                         #[inline(always)]
                         fn run<const BITS: usize, const INVERSE: bool, const FITTING: bool>(
                             s: $backend,
@@ -178,7 +179,7 @@ macro_rules! narrow {
                             output: &mut [impl CopyOutput<$ty>],
                             blocks: usize,
                         ) -> Option<()> {
-                            type Row = <$ty as Word>::$row<fearless_simd::$backend>;
+                            type Row = <$ty as Word>::$row<typed_kernel!(@type $backend)>;
                             let lanes = Row::LEN;
                             for (a, b) in block_pairs(input, output, lanes, blocks, BITS, INVERSE)?
                             {

@@ -3,12 +3,6 @@
 use fairway_simd::Partition;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use fairytile::CompressWindow;
-#[cfg(any(
-    target_arch = "x86",
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "wasm32"
-))]
 use fearless_simd::i32x4;
 use fearless_simd::prelude::*;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -30,7 +24,7 @@ pub(in crate::sort) fn partition_f32(keys: &mut [i32], pivot: i32, order: Order)
         avx512 => partition_lanes::<_, i32x16<_>, Avx512Store<true>, 64>(s, keys, pivot, order),
         avx2 => partition_lanes::<_, i32x8<_>, Avx2Store<true>, 32>(s, keys, pivot, order),
         portable => partition_float_with::<_, i32x4<_>, PortableStore, 16>(s, keys, pivot, order),
-        scalar => { let _ = (keys, pivot, order); None },
+        scalar => None,
     )
 }
 
@@ -70,7 +64,7 @@ pub(in crate::sort) fn partition_i32(keys: &mut [i32], pivot: i32, order: Order)
         avx512 => partition_lanes::<_, i32x16<_>, Avx512Store, 64>(s, keys, pivot, order),
         avx2 => partition_i32_avx2(s, keys, pivot, order),
         portable => partition_lanes::<_, i32x4<_>, PortableStore, 16>(s, keys, pivot, order),
-        scalar => { let _ = (keys, pivot, order); None },
+        scalar => None,
     )
 }
 
@@ -173,7 +167,7 @@ pub(in crate::sort) fn order_lanes<const FLOAT: bool, const SELECT: bool>(
             order_with::<_, i32x4<_>, PortableStore, PortableBaseCase32, 16, FLOAT, SELECT, false>(s, keys, order, rank);
             true
         },
-        scalar => { let _ = (keys, order, rank); false },
+        scalar => false,
     )
 }
 
@@ -185,7 +179,7 @@ pub(in crate::sort) fn float_base_case(keys: &mut [i32], order: Order) -> bool {
         avx512 => float_base_case_with::<_, i32x16<_>, Avx512BaseCase, false>(s, keys, order),
         avx2 => float_base_case_with::<_, i32x8<_>, Avx2BaseCase, true>(s, keys, order),
         portable => float_base_case_with::<_, i32x4<_>, PortableBaseCase32, false>(s, keys, order),
-        scalar => { let _ = (keys, order); false },
+        scalar => false,
     )
 }
 
@@ -382,16 +376,10 @@ impl<S: Simd, V: Partition<S, Element = i32>> PartitionStore<S, V> for PortableS
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 struct Avx2Store<const RAW_FLOAT: bool = false, const STRICT_CUT: bool = false>;
 
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
 struct PortableBaseCase32;
 
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
 impl<S: Simd> BaseCase<S, i32x4<S>> for PortableBaseCase32 {
     #[inline(always)]
     fn sort<const DESC: bool>(s: S, keys: &mut [i32]) {

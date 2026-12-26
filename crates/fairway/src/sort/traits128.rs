@@ -1,18 +1,9 @@
 //! Interleaved two-lane records. All comparisons, layout changes and
 //! compaction decisions operate on complete records, never one lane alone.
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
 use fairway_simd::Partition;
 use fairytile::{CompressWindow, network::NetworkLanes};
 use fearless_simd::prelude::*;
-#[cfg(any(
-    target_arch = "x86",
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "wasm32"
-))]
 use fearless_simd::u64x2;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use fearless_simd::{Avx2, Avx512, u64x4, u64x8};
@@ -172,10 +163,7 @@ pub(super) fn order_key128<R: Record, const KEY_ONLY: bool, const SELECT: bool>(
             enter::<_, u64x2<_>, _, 4, KEY_ONLY, SELECT>(s, keys, order, rank, |v, m| v.partition(m));
             true
         },
-        scalar => {
-            let _ = (order, rank);
-            false
-        },
+        scalar => false,
     )
 }
 
@@ -389,7 +377,7 @@ pub(super) fn network_only(keys: &mut [u128], order: Order) -> bool {
         avx512 => network_only_with::<_, u64x8<_>>(s, keys, order),
         avx2 => network_only_with::<_, u64x4<_>>(s, keys, order),
         portable => network_only_with::<_, u64x2<_>>(s, keys, order),
-        scalar => { let _ = (keys, order); false },
+        scalar => false,
     )
 }
 
