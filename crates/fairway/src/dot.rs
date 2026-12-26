@@ -544,8 +544,8 @@ fn accumulate_pairs<const ROW: bool, S: fairway_simd::Native, A, R: Copy>(
         }};
     }
     // Expose a fixed prefix to the outer row loop, even for dynamic widths.
-    if ROW && lanes == 8 && a.len() >= 64 {
-        for _ in 0..4 {
+    if ROW && lanes <= 16 && a.len() >= 64 {
+        for _ in 0..64 / (2 * lanes) {
             group!(aa.next().unwrap(), bb.next().unwrap());
         }
     }
@@ -558,8 +558,9 @@ fn accumulate_pairs<const ROW: bool, S: fairway_simd::Native, A, R: Copy>(
         x = &x[lanes..];
         y = &y[lanes..];
     }
-    // Dispatch once for both prefixes instead of choosing each load separately.
-    if lanes == 8 {
+    // One dispatch gives both loads a constant tail length. On 256-bit
+    // packets, leave the already specialized 1..=64 rows alone.
+    if lanes == 8 || (ROW && lanes == 16 && a.len() > 64) {
         macro_rules! tail {
             ($($n:literal),+) => {
                 match x.len() {
@@ -569,7 +570,7 @@ fn accumulate_pairs<const ROW: bool, S: fairway_simd::Native, A, R: Copy>(
                 }
             };
         }
-        hi = tail!(1, 2, 3, 4, 5, 6, 7);
+        hi = tail!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     } else if !x.is_empty() {
         hi = step(hi, x, y);
     }

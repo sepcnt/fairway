@@ -286,15 +286,19 @@ fn half_dots_and_rows_use_the_common_prefix_in_single_precision() {
 fn bf16_tail_keeps_lane_order_and_excludes_neighbors() {
     use dot::Bf16;
 
-    for n in [3, 6, 7, 11, 14, 15] {
-        let mut x = [Bf16::NAN; 17];
+    for n in [3, 6, 7, 11, 14, 15].into_iter().chain(65..=80) {
+        let mut x = [Bf16::NAN; 82];
         let row = &mut x[1..=n];
         for (i, v) in row.iter_mut().enumerate() {
             *v = Bf16::from_f32((i + 1) as f32);
         }
-        let ones = [Bf16::ONE; 15];
-        assert_eq!(dot::bf16(row, &ones[..n]), (n * (n + 1) / 2) as f32);
-        let mut basis = [0.0; 15];
+        let ones = [Bf16::ONE; 80];
+        let sum = (n * (n + 1) / 2) as f32;
+        assert_eq!(dot::bf16(row, &ones[..n]), sum);
+        let mut out = [f32::NAN];
+        fairway::matvec::bf16(row, &ones[..n], None, &mut out, None).unwrap();
+        assert_eq!(out, [sum]);
+        let mut basis = [0.0; 80];
         for i in 0..n {
             basis[i] = 1.0;
             assert_eq!(dot::f32_bf16(&basis[..n], row), (i + 1) as f32);
