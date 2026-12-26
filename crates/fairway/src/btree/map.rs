@@ -255,6 +255,8 @@ impl<K: TreeKey, V: TreeValue> BTreeMap<K, V> {
         });
     }
 
+    /// Iterates in key order. For full traversals, `fold` and `for_each`
+    /// use a loop specialized to each leaf's key width.
     #[inline]
     pub fn iter(&self) -> Iter<'_, K, V> {
         let (front_path, front) =
@@ -364,12 +366,21 @@ pub struct Iter<'a, K: TreeKey, V: TreeValue> {
 impl<'a, K: TreeKey, V: TreeValue> Iter<'a, K, V> {
     #[inline(always)]
     fn fold_leaves<B>(&mut self, mut acc: B, mut f: impl FnMut(B, (K, V)) -> B) -> B {
-        // Keep the non-empty front leaf on the same path as ordinary next().
-        while let Some(first) = self.next() {
-            acc = f(acc, first);
-            if let Some(front) = &mut self.front {
-                acc = front.fold_remaining::<K, _>(acc, &mut f);
+        // Only the two claimed endpoints can be partially consumed.
+        // Every leaf between them starts at slot zero.
+        if let Some(front) = &mut self.front {
+            acc = front.fold_remaining::<K, _>(acc, &mut f);
+        }
+        if let Some(path) = &mut self.front_path {
+            while self.middle != 0 {
+                let leaf = path.adjacent(false).expect("unclaimed leaf");
+                let mut run = LeafRun::new::<K>(leaf, 0);
+                self.middle -= run.len();
+                acc = run.fold_remaining::<K, _>(acc, &mut f);
             }
+        }
+        if let Some(back) = &mut self.back {
+            acc = back.fold_remaining::<K, _>(acc, &mut f);
         }
         acc
     }
@@ -408,17 +419,12 @@ impl<K: TreeKey, V: TreeValue> Iterator for Iter<'_, K, V> {
     // Specialize the whole reduction, including the visitor, once per walk.
     #[inline(always)]
     fn fold<B, F: FnMut(B, Self::Item) -> B>(mut self, init: B, f: F) -> B {
-        // AVX-512 adds native unsigned float conversions. On lower tiers
-        // inline into the caller instead of downgrading a wider visitor.
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if let fairytile::dispatch::Tier::Avx512(s) = fairytile::dispatch::Tier::best() {
-            use fearless_simd::prelude::Simd;
-            return s.vectorize(
-                #[inline(always)]
-                move || self.fold_leaves(init, f),
-            );
-        }
-        self.fold_leaves(init, f)
+        use fearless_simd::Simd;
+        fairytile::select_simd!(
+            s,
+            simd => s.vectorize(#[inline(always)] move || self.fold_leaves(init, f)),
+            scalar => self.fold_leaves(init, f),
+        )
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

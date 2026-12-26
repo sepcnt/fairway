@@ -160,7 +160,8 @@ fn fold_consumes_only_the_remaining_entries_in_order() {
 #[test]
 fn sparse_leaf_fold_preserves_remaining_float_bits() {
     for step in [1, 47, 80_000, 1 << 33] {
-        let entries: Vec<_> = (0..513)
+        // Cross multiple branch levels between the two partially consumed leaves.
+        let entries: Vec<_> = (0..2049)
             .rev()
             .map(|i| (u64::MAX - i * step, f64::from_bits(!i)))
             .collect();
