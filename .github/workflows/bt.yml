@@ -1,0 +1,39 @@
+name: Matched BTree kernels
+on:
+  push:
+    branches: [bench/btree36]
+    paths: ['.github/criterion/bt.*']
+permissions:
+  contents: read
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {isa: AVX2, runner: ubuntu-24.04}
+          - {isa: AVX2, runner: ubuntu-latest}
+          - {isa: AVX2, runner: ubuntu-22.04}
+          - {isa: NEON, runner: macos-15}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: true
+          persist-credentials: false
+      - shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          bash patches/apply-fearless-simd.sh
+          mkdir report
+          { flags=()
+            if [[ ${{ matrix.isa }} == AVX2 ]]; then lscpu;flags=(--features internal-force-avx2);else sysctl -n machdep.cpu.brand_string;fi
+            python3 .github/criterion/bt.py
+            cargo +stable run --release -p duel "${flags[@]}"
+          } 2>&1 | tee report/run.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ${{ matrix.runner }}
+          path: report
