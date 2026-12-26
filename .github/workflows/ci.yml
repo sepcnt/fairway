@@ -239,7 +239,9 @@ jobs:
           BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: |
           if [[ $BEFORE =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
-              git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/base64.rs crates/fairway-simd patches upstream/fearless_simd; then
+              git diff --quiet "$BEFORE" HEAD -- crates/fairway/src/base64.rs crates/fairway/src/base64 \
+                crates/fairway-simd benches/highway/original-base64.cc benches/highway/original-target.h \
+                patches upstream/fearless_simd; then
             echo 'Base64 backend unchanged.'
             exit 0
           fi

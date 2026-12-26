@@ -72,6 +72,8 @@ void RunOriginalMathLog() {
 HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
+#include "original-target.h"
+
 namespace hwy {
 HWY_EXPORT(RunOriginalMathLog);
 void DispatchOriginalMathLog() {
@@ -80,15 +82,7 @@ void DispatchOriginalMathLog() {
 }  // namespace hwy
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
-  const int64_t target = std::strcmp(argv[1], "AVX2") == 0 ? HWY_AVX2 :
-      std::strcmp(argv[1], "AVX3_ZEN4") == 0 ? HWY_AVX3_ZEN4 :
-      std::strcmp(argv[1], "NEON") == 0 ? HWY_NEON :
-      std::strcmp(argv[1], "NEON_WITHOUT_AES") == 0 ? HWY_NEON_WITHOUT_AES :
-      std::strcmp(argv[1], "SVE2") == 0 ? HWY_SVE2 :
-      std::strcmp(argv[1], "WASM") == 0 ? HWY_WASM :
-      std::strcmp(argv[1], "SCALAR") == 0 ? HWY_SCALAR : 0;
-  if (!(target & HWY_TARGETS & hwy::SupportedTargets())) return 3;
-  hwy::SetSupportedTargetsForTest(target);
+  if (!fairway_test::SelectTarget(argv[1])) return 3;
   hwy::DispatchOriginalMathLog();
   return 0;
 }

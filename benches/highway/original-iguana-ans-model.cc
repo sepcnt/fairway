@@ -96,6 +96,8 @@ void RunOriginalAnsModel(bool fairway_encode) {
 HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
+#include "original-target.h"
+
 namespace hwy {
 HWY_EXPORT(RunOriginalAnsModel);
 void DispatchOriginalAnsModel(bool encode) { HWY_DYNAMIC_DISPATCH(RunOriginalAnsModel)(encode); }
@@ -103,14 +105,7 @@ void DispatchOriginalAnsModel(bool encode) { HWY_DYNAMIC_DISPATCH(RunOriginalAns
 
 int main(int argc, char** argv) {
   if (argc != 3) return 2;
-  const int64_t target = std::strcmp(argv[1], "AVX2") == 0 ? HWY_AVX2 :
-      std::strcmp(argv[1], "AVX3_ZEN4") == 0 ? HWY_AVX3_ZEN4 :
-      std::strcmp(argv[1], "NEON") == 0 ? HWY_NEON :
-      std::strcmp(argv[1], "SVE2") == 0 ? HWY_SVE2 :
-      std::strcmp(argv[1], "WASM") == 0 ? HWY_WASM :
-      std::strcmp(argv[1], "SCALAR") == 0 ? HWY_SCALAR : 0;
-  if (!(target & HWY_TARGETS & hwy::SupportedTargets())) return 3;
-  hwy::SetSupportedTargetsForTest(target);
+  if (!fairway_test::SelectTarget(argv[1])) return 3;
   const bool encode = std::strcmp(argv[2], "fairway-encode") == 0;
   if (!encode && std::strcmp(argv[2], "fairway-decode") != 0) return 2;
   hwy::DispatchOriginalAnsModel(encode);

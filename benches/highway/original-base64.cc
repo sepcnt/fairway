@@ -45,6 +45,8 @@ void RunOriginalBase64() {
 HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
+#include "original-target.h"
+
 namespace hwy {
 HWY_EXPORT(RunOriginalBase64);
 void DispatchOriginalBase64() { HWY_DYNAMIC_DISPATCH(RunOriginalBase64)(); }
@@ -52,16 +54,7 @@ void DispatchOriginalBase64() { HWY_DYNAMIC_DISPATCH(RunOriginalBase64)(); }
 
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
-  const int64_t target = std::strcmp(argv[1], "AVX2") == 0 ? HWY_AVX2 :
-      std::strcmp(argv[1], "AVX3_ZEN4") == 0 ? HWY_AVX3_ZEN4 :
-      std::strcmp(argv[1], "AVX3") == 0 ? HWY_AVX3 :
-      std::strcmp(argv[1], "AVX3_SPR") == 0 ? HWY_AVX3_SPR :
-      std::strcmp(argv[1], "NEON") == 0 ? HWY_NEON :
-      std::strcmp(argv[1], "SVE2") == 0 ? HWY_SVE2 :
-      std::strcmp(argv[1], "WASM") == 0 ? HWY_WASM :
-      std::strcmp(argv[1], "SCALAR") == 0 ? HWY_SCALAR : 0;
-  if (!(target & HWY_TARGETS & hwy::SupportedTargets())) return 3;
-  hwy::SetSupportedTargetsForTest(target);
+  if (!fairway_test::SelectTarget(argv[1])) return 3;
   hwy::DispatchOriginalBase64();
   return 0;
 }

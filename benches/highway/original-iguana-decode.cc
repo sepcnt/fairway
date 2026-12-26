@@ -151,6 +151,8 @@ void RunOriginalIguanaDecode(bool fairway_encode, bool long_only, bool reserve_o
 HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
+#include "original-target.h"
+
 namespace hwy {
 HWY_EXPORT(RunOriginalIguanaDecode);
 void DispatchOriginalIguanaDecode(bool encode, bool long_only, bool reserve_only) {
@@ -159,17 +161,13 @@ void DispatchOriginalIguanaDecode(bool encode, bool long_only, bool reserve_only
 }
 int main(int argc, char** argv) {
   if (argc != 3) return 2;
-  const int64_t target = std::strcmp(argv[1], "AVX2") == 0 ? HWY_AVX2 :
-      std::strcmp(argv[1], "AVX3_ZEN4") == 0 ? HWY_AVX3_ZEN4 :
-      std::strcmp(argv[1], "NEON") == 0 ? HWY_NEON : 0;
-  const int64_t available = HWY_TARGETS & hwy::SupportedTargets();
-  if (!(target & available)) return 3;
   const bool long_encode = std::strcmp(argv[2], "fairway-long") == 0;
   const bool long_decode = std::strcmp(argv[2], "fairway-long-decode") == 0;
   const bool long_only = long_encode || long_decode;
   // The stock long-literal case runs only on the best supported target.
-  if (long_only && target != (available & -available)) return 3;
-  hwy::SetSupportedTargetsForTest(target);
+  const int64_t available = HWY_TARGETS & hwy::SupportedTargets();
+  const int64_t allowed = long_only ? (available & -available) : available;
+  if (!fairway_test::SelectTarget(argv[1], allowed)) return 3;
   const bool encode = long_encode || std::strcmp(argv[2], "fairway-encode") == 0;
   const bool reserve_only = std::strcmp(argv[2], "fairway-reserve") == 0;
   if (!encode && !long_decode && !reserve_only && std::strcmp(argv[2], "fairway-decode") != 0) return 2;
