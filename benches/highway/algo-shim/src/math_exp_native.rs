@@ -3,9 +3,9 @@
 use fearless_simd::{Avx2, Avx512, Level, f32x4, f32x8, f32x16, f64x2, f64x4, f64x8, prelude::*};
 
 #[unsafe(no_mangle)]
-extern "C" fn fairway_math_native_supported(zen4: bool) -> bool {
+extern "C" fn fairway_math_native_supported(avx512: bool) -> bool {
     let level = Level::new();
-    if zen4 {
+    if avx512 {
         level.as_avx512().is_some()
     } else {
         level.as_avx2().is_some()

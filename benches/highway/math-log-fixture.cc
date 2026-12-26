@@ -1,6 +1,6 @@
 // Pinned math_benchmark.cc scalar log closures.
 #include <cstdint>
-#include "hwy/base.h"
+#include "math-native.h"
 
 #ifndef FAIRWAY_MATH_LOG_BENCH_ABI
 #define FAIRWAY_MATH_LOG_BENCH_ABI
@@ -16,7 +16,6 @@ extern "C" {
 void fairway_math_log_f32(unsigned, const float*, float*, size_t);
 void fairway_math_log_f64(unsigned, const double*, double*, size_t);
 #if HWY_ARCH_X86
-bool fairway_math_native_supported(bool);
 #define FW_SHAPE(OP, NAME, ID) \
   uint64_t fairway_log_##OP##_a2_f32x4(double); \
   uint64_t fairway_log_##OP##_a2_f32x8(double); \
@@ -79,7 +78,7 @@ enum {
 
 template <class D, unsigned Op>
 uint64_t NativeLog(D d, double val) {
-#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4 || \
+#if (HWY_TARGET & FAIRWAY_MATH_X86) || \
     (HWY_ARCH_ARM_A64 && (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES))
 #define FW_NATIVE_CALL(ISA, SHAPE) \
   if constexpr (Op == 0) return fairway_log_ln_##ISA##_##SHAPE(val); \
@@ -101,47 +100,8 @@ uint64_t NativeLog(D d, double val) {
   } else {
     FW_NATIVE_CALL(neon, f64x2);
   }
-#elif HWY_TARGET == HWY_AVX2
-  if constexpr (sizeof(TFromD<D>) == 4) {
-    if (Lanes(d) <= 4) {
-      FW_NATIVE_CALL(a2, f32x4);
-    }
-    else {
-      FW_NATIVE_CALL(a2, f32x8);
-    }
-  }
-  if constexpr (sizeof(TFromD<D>) == 8) {
-    if (Lanes(d) <= 2) {
-      FW_NATIVE_CALL(a2, f64x2);
-    }
-    else {
-      FW_NATIVE_CALL(a2, f64x4);
-    }
-  }
-#endif
-#if HWY_TARGET == HWY_AVX3_ZEN4
-  if constexpr (sizeof(TFromD<D>) == 4) {
-    if (Lanes(d) <= 4) {
-      FW_NATIVE_CALL(z4, f32x4);
-    }
-    else if (Lanes(d) == 8) {
-      FW_NATIVE_CALL(z4, f32x8);
-    }
-    else {
-      FW_NATIVE_CALL(z4, f32x16);
-    }
-  }
-  if constexpr (sizeof(TFromD<D>) == 8) {
-    if (Lanes(d) <= 2) {
-      FW_NATIVE_CALL(z4, f64x2);
-    }
-    else if (Lanes(d) == 4) {
-      FW_NATIVE_CALL(z4, f64x4);
-    }
-    else {
-      FW_NATIVE_CALL(z4, f64x8);
-    }
-  }
+#else
+  FAIRWAY_MATH_X86_CALL(FW_NATIVE_CALL, d)
 #endif
 #undef FW_NATIVE_CALL
 #else
@@ -179,12 +139,8 @@ uint64_t NativeLog(D d, double val) {
 struct EnumerateLogs {
   template <class T, class D>
   void operator()(T, D d) {
-#if HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES
-    // The NEON callbacks use one full 128-bit packet, not the partial shapes.
-    const bool native_shape = sizeof(T) * Lanes(d) == 16;
-#else
-    const bool native_shape = true;
-#endif
+    // The shim has no native vectors narrower than 128 bits.
+    const bool native_shape = sizeof(T) * Lanes(d) >= 16;
 #define FW_EMIT(Op, Name, Id)                                                     \
     Emit({#Name, uint32_t(sizeof(T) * 8), uint32_t(Lanes(d)),                    \
           &Call##Name##Input<D, 0>, &Call##Name##Input<D, 1>,                   \
@@ -218,7 +174,7 @@ HWY_EXPORT(EnumerateMathLog);
 extern "C" bool fairway_math_log_enumerate(int64_t target, bool native,
                                            MathLogEmit emit, void* context) {
 #if HWY_ARCH_X86
-  if (native && !fairway_math_native_supported(target == HWY_AVX3_ZEN4)) return false;
+  if (native && !FairwayMathX86Supported(target)) return false;
 #elif HWY_ARCH_ARM_A64
   if (native && ((target != HWY_NEON && target != HWY_NEON_WITHOUT_AES) ||
                  !fairway_math_native_neon_supported())) {

@@ -23,6 +23,7 @@ esac
 if [[ $before =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$before^{commit}" 2>/dev/null &&
     git diff --quiet "$before" HEAD -- .github/criterion/run-math-neon.sh \
         benches/algo/benches/math.rs "benches/highway/math-$family-fixture.cc" \
+        benches/highway/math-native.h benches/highway/original-target.h \
         "benches/highway/original-math-$family.cc" "${shim[@]}" benches/highway/CMakeLists.txt \
         "${production[@]}" upstream/fearless_simd upstream/highway patches; then
     echo "NEON $title inputs unchanged."

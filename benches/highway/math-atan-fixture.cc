@@ -1,6 +1,6 @@
 // Pinned arctangent benchmark closures, with only the kernel substituted.
 #include <cstdint>
-#include "hwy/base.h"
+#include "math-native.h"
 
 #ifndef FAIRWAY_MATH_ATAN_BENCH_ABI
 #define FAIRWAY_MATH_ATAN_BENCH_ABI
@@ -26,7 +26,6 @@ void fairway_math_atan_f64(unsigned, const double*, double*, size_t);
 void fairway_math_atan2_f32(unsigned, const float*, const float*, float*, size_t);
 void fairway_math_atan2_f64(unsigned, const double*, const double*, double*, size_t);
 #if HWY_ARCH_X86
-bool fairway_math_native_supported(bool);
 #define FW_DECL(Name, Op, ScalarId, NativeId, Args) \
   uint64_t fairway_arctan_##Op##_a2_f32x4 Args; \
   uint64_t fairway_arctan_##Op##_a2_f32x8 Args; \
@@ -67,32 +66,14 @@ enum {
 
 template <class D, unsigned Op>
 uint64_t NativeAtan(D d, double y, double x = 0.0) {
-#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4
-#define FW_CALL(Shape)                                                       \
-  if constexpr (Op == 0) return fairway_arctan_atan_##Shape(y);               \
-  else if constexpr (Op == 1) return fairway_arctan_fastatan_##Shape(y);      \
-  else if constexpr (Op == 2) return fairway_arctan_fastatanpositive_##Shape(y); \
-  else if constexpr (Op == 3) return fairway_arctan_atan2_##Shape(y, x);       \
-  else return fairway_arctan_fastatan2_##Shape(y, x)
-#if HWY_TARGET == HWY_AVX2
-  if constexpr (sizeof(TFromD<D>) == 4) {
-    if (Lanes(d) <= 4) { FW_CALL(a2_f32x4); }
-    else { FW_CALL(a2_f32x8); }
-  } else {
-    if (Lanes(d) <= 2) { FW_CALL(a2_f64x2); }
-    else { FW_CALL(a2_f64x4); }
-  }
-#else
-  if constexpr (sizeof(TFromD<D>) == 4) {
-    if (Lanes(d) <= 4) { FW_CALL(z4_f32x4); }
-    else if (Lanes(d) <= 8) { FW_CALL(z4_f32x8); }
-    else { FW_CALL(z4_f32x16); }
-  } else {
-    if (Lanes(d) <= 2) { FW_CALL(z4_f64x2); }
-    else if (Lanes(d) <= 4) { FW_CALL(z4_f64x4); }
-    else { FW_CALL(z4_f64x8); }
-  }
-#endif
+#if (HWY_TARGET & FAIRWAY_MATH_X86)
+#define FW_CALL(ISA, Shape)                                                             \
+  if constexpr (Op == 0) return fairway_arctan_atan_##ISA##_##Shape(y);                 \
+  else if constexpr (Op == 1) return fairway_arctan_fastatan_##ISA##_##Shape(y);        \
+  else if constexpr (Op == 2) return fairway_arctan_fastatanpositive_##ISA##_##Shape(y);\
+  else if constexpr (Op == 3) return fairway_arctan_atan2_##ISA##_##Shape(y, x);        \
+  else return fairway_arctan_fastatan2_##ISA##_##Shape(y, x)
+  FAIRWAY_MATH_X86_CALL(FW_CALL, d)
 #undef FW_CALL
 #else
   (void)d;
@@ -157,9 +138,11 @@ uint64_t Bits(T value) {
 struct EnumerateAtan {
   template <class T, class D>
   void operator()(T, D d) {
+    // The shim has no native vectors narrower than 128 bits.
+    const bool native_shape = sizeof(T) * Lanes(d) >= 16;
 #define FW_EMIT(Name, Op, ScalarId, NativeId, Args)                                                    \
     Emit({#Name, uint32_t(sizeof(T) * 8), uint32_t(Lanes(d)),                  \
-          &Call##Name##Input<D, 0>, &Call##Name##Input<D, 1>, &Call##Name##Input<D, 2>});
+          &Call##Name##Input<D, 0>, &Call##Name##Input<D, 1>, native_shape ? &Call##Name##Input<D, 2> : nullptr});
     FAIRWAY_ATAN_OPS(FW_EMIT)
 #undef FW_EMIT
   }
@@ -189,7 +172,7 @@ extern "C" bool fairway_math_atan_enumerate(int64_t target, bool native,
                                           MathAtanEmit emit, void* context) {
   SetSupportedTargetsForTest(0);
 #if HWY_ARCH_X86
-  if (native && !fairway_math_native_supported(target == HWY_AVX3_ZEN4)) return false;
+  if (native && !FairwayMathX86Supported(target)) return false;
 #else
   if (native) return false;
 #endif

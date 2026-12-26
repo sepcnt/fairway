@@ -1,6 +1,6 @@
 // Pinned math_benchmark.cc tangent closures.
 #include <cstdint>
-#include "hwy/base.h"
+#include "math-native.h"
 
 #ifndef FAIRWAY_MATH_TAN_BENCH_ABI
 #define FAIRWAY_MATH_TAN_BENCH_ABI
@@ -16,7 +16,6 @@ extern "C" {
 void fairway_math_tan_f32(unsigned, const float*, float*, size_t);
 void fairway_math_tan_f64(unsigned, const double*, double*, size_t);
 #if HWY_ARCH_X86
-bool fairway_math_native_supported(bool);
 #define FW_SHAPE(OP, NAME, ID) \
   uint64_t fairway_tan_##OP##_a2_f32x4(double); \
   uint64_t fairway_tan_##OP##_a2_f32x8(double); \
@@ -64,58 +63,17 @@ enum {
 
 template <class D, unsigned Op>
 uint64_t NativeTan(D d, double val) {
-#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4
+#if (HWY_TARGET & FAIRWAY_MATH_X86)
 #define FW_NATIVE_CALL(ISA, SHAPE) \
   if constexpr (Op == 0) return fairway_tan_tan_##ISA##_##SHAPE(val); \
   else return fairway_tan_fasttan_##ISA##_##SHAPE(val)
-#if HWY_TARGET == HWY_AVX2
-  if constexpr (sizeof(TFromD<D>) == 4) {
-    if (Lanes(d) <= 4) {
-      FW_NATIVE_CALL(a2, f32x4);
-    }
-    else {
-      FW_NATIVE_CALL(a2, f32x8);
-    }
-  }
-  if constexpr (sizeof(TFromD<D>) == 8) {
-    if (Lanes(d) <= 2) {
-      FW_NATIVE_CALL(a2, f64x2);
-    }
-    else {
-      FW_NATIVE_CALL(a2, f64x4);
-    }
-  }
-#endif
-#if HWY_TARGET == HWY_AVX3_ZEN4
-  if constexpr (sizeof(TFromD<D>) == 4) {
-    if (Lanes(d) <= 4) {
-      FW_NATIVE_CALL(z4, f32x4);
-    }
-    else if (Lanes(d) == 8) {
-      FW_NATIVE_CALL(z4, f32x8);
-    }
-    else {
-      FW_NATIVE_CALL(z4, f32x16);
-    }
-  }
-  if constexpr (sizeof(TFromD<D>) == 8) {
-    if (Lanes(d) <= 2) {
-      FW_NATIVE_CALL(z4, f64x2);
-    }
-    else if (Lanes(d) == 4) {
-      FW_NATIVE_CALL(z4, f64x4);
-    }
-    else {
-      FW_NATIVE_CALL(z4, f64x8);
-    }
-  }
-#endif
+  FAIRWAY_MATH_X86_CALL(FW_NATIVE_CALL, d)
 #undef FW_NATIVE_CALL
 #else
   (void)d;
   (void)val;
 #endif
-  return 0;  // never exposed to the allowed AVX2 / AVX3_ZEN4 caller
+  return 0;
 }
 
 #define DEFINE_MATH_BENCH(NAME, FUNC, MAP)                                   \
@@ -146,9 +104,11 @@ uint64_t NativeTan(D d, double val) {
 struct EnumerateTan {
   template <class T, class D>
   void operator()(T, D d) {
+    // The shim has no native vectors narrower than 128 bits.
+    const bool native_shape = sizeof(T) * Lanes(d) >= 16;
 #define FW_EMIT(Op, Name, Id)                                                     \
     Emit({#Name, uint32_t(sizeof(T) * 8), uint32_t(Lanes(d)),                    \
-          &Call##Name##Input<D, 0>, &Call##Name##Input<D, 1>, &Call##Name##Input<D, 2>});
+          &Call##Name##Input<D, 0>, &Call##Name##Input<D, 1>, native_shape ? &Call##Name##Input<D, 2> : nullptr});
     FAIRWAY_TAN_OPS(FW_EMIT)
 #undef FW_EMIT
   }
@@ -178,7 +138,7 @@ HWY_EXPORT(EnumerateMathTan);
 extern "C" bool fairway_math_tan_enumerate(int64_t target, bool native,
                                            MathTanEmit emit, void* context) {
 #if HWY_ARCH_X86
-  if (native && !fairway_math_native_supported(target == HWY_AVX3_ZEN4)) return false;
+  if (native && !FairwayMathX86Supported(target)) return false;
 #else
   if (native) return false;
 #endif

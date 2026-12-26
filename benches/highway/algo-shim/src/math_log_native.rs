@@ -42,7 +42,7 @@ macro_rules! avx2 {
     };
 }
 
-macro_rules! zen4 {
+macro_rules! avx512 {
     ($f:ty, $v:ident, $eval:ident) => {
         emit_shape!(Avx512, "adx,aes,avx512bitalg,avx512bw,avx512cd,avx512dq,avx512f,avx512ifma,avx512vbmi,avx512vbmi2,avx512vl,avx512vnni,avx512vpopcntdq,bmi1,bmi2,cmpxchg16b,fma,fxsr,gfni,lzcnt,movbe,pclmulqdq,popcnt,rdrand,rdseed,sha,vaes,vpclmulqdq,xsave,xsavec,xsaveopt,xsaves", "z4", $f, $v, $eval);
     };
@@ -52,9 +52,9 @@ avx2!(f32, f32x4, evaluate_f32);
 avx2!(f32, f32x8, evaluate_f32);
 avx2!(f64, f64x2, evaluate_f64);
 avx2!(f64, f64x4, evaluate_f64);
-zen4!(f32, f32x4, native_f32);
-zen4!(f32, f32x8, native_f32);
-zen4!(f32, f32x16, native_f32);
-zen4!(f64, f64x2, native_f64);
-zen4!(f64, f64x4, native_f64);
-zen4!(f64, f64x8, native_f64);
+avx512!(f32, f32x4, native_f32);
+avx512!(f32, f32x8, native_f32);
+avx512!(f32, f32x16, native_f32);
+avx512!(f64, f64x2, native_f64);
+avx512!(f64, f64x4, native_f64);
+avx512!(f64, f64x8, native_f64);

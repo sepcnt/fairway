@@ -1,6 +1,6 @@
 // Stock math_benchmark.cc exp closures, forwarded into Criterion.
 #include <stdint.h>
-#include "hwy/base.h"
+#include "math-native.h"
 
 #ifndef FAIRWAY_MATH_EXP_BENCH_ABI
 #define FAIRWAY_MATH_EXP_BENCH_ABI
@@ -17,7 +17,6 @@ extern "C" {
 void fairway_math_exp_f32(unsigned, const float*, float*, size_t);
 void fairway_math_exp_f64(unsigned, const double*, double*, size_t);
 #if HWY_ARCH_X86
-bool fairway_math_native_supported(bool);
 #define FW_DECL(NAME) \
   uint64_t fairway_##NAME##_a2_f32x4(double); \
   uint64_t fairway_##NAME##_a2_f32x8(double); \
@@ -78,7 +77,7 @@ namespace hn = hwy::HWY_NAMESPACE;
 // The fixture checks the backend once before returning timed callbacks.
 template <class D, int Op>
 uint64_t NativeInput(D d, double val) {
-#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4 || \
+#if (HWY_TARGET & FAIRWAY_MATH_X86) || \
     (HWY_ARCH_ARM_A64 && (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES))
 #define FW_CALL(ISA, SHAPE) \
   if constexpr (Op == 0) return fairway_exp_##ISA##_##SHAPE(val); \
@@ -95,25 +94,7 @@ uint64_t NativeInput(D d, double val) {
     FW_CALL(neon, f64x2);
   }
 #else
-  if constexpr (sizeof(TFromD<D>) == 4) {
-#if HWY_TARGET == HWY_AVX2
-    if (Lanes(d) <= 4) { FW_CALL(a2, f32x4); }
-    else { FW_CALL(a2, f32x8); }
-#else
-    if (Lanes(d) <= 4) { FW_CALL(z4, f32x4); }
-    else if (Lanes(d) == 8) { FW_CALL(z4, f32x8); }
-    else { FW_CALL(z4, f32x16); }
-#endif
-  } else {
-#if HWY_TARGET == HWY_AVX2
-    if (Lanes(d) <= 2) { FW_CALL(a2, f64x2); }
-    else { FW_CALL(a2, f64x4); }
-#else
-    if (Lanes(d) <= 2) { FW_CALL(z4, f64x2); }
-    else if (Lanes(d) == 4) { FW_CALL(z4, f64x4); }
-    else { FW_CALL(z4, f64x8); }
-#endif
-  }
+  FAIRWAY_MATH_X86_CALL(FW_CALL, d)
 #endif
 #undef FW_CALL
 #else
@@ -154,10 +135,12 @@ uint64_t NativeInput(D d, double val) {
 struct Enumerate {
   template <class T, class D>
   void operator()(T, D d) {
+    // The shim has no native vectors narrower than 128 bits.
+    const bool native_shape = sizeof(T) * Lanes(d) >= 16;
 #define EMIT(NAME)                                                             \
     Emit({#NAME, uint32_t(sizeof(T) * 8), uint32_t(Lanes(d)),                    \
           &Call##NAME##Input<D, 0>, &Call##NAME##Input<D, 1>,                      \
-          &Call##NAME##Input<D, 2>})
+          native_shape ? &Call##NAME##Input<D, 2> : nullptr})
     EMIT(Exp);
     EMIT(FastExp);
     EMIT(FastExpNormal);
@@ -193,7 +176,7 @@ namespace hwy {
 HWY_EXPORT(EnumerateMathExp);
 extern "C" bool fairway_math_exp_enumerate(int64_t target, bool native, MathExpEmit emit, void* context) {
 #if HWY_ARCH_X86
-  if (native && !fairway_math_native_supported(target == HWY_AVX3_ZEN4)) return false;
+  if (native && !FairwayMathX86Supported(target)) return false;
 #elif HWY_ARCH_ARM_A64
   if (native && ((target != HWY_NEON && target != HWY_NEON_WITHOUT_AES) ||
                  !fairway_math_native_neon_supported())) return false;
