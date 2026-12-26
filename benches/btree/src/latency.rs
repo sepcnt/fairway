@@ -221,9 +221,10 @@ impl Fixture<'_> {
                 reduced(|| {
                     let mut sum = 0;
                     for _ in 0..passes {
-                        for (key, value) in tree.iter() {
-                            sum += key.word() + value.word();
-                        }
+                        // Use the iterator's leaf-wise fold for the same per-entry reduction.
+                        sum = tree
+                            .iter()
+                            .fold(sum, |acc, (key, value)| acc + (key.word() + value.word()));
                     }
                     sum
                 })
