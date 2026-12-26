@@ -13,25 +13,27 @@ pub trait NetworkLanes<V: Copy> {
 }
 
 /// One logical key per SIMD lane.
+// An unrolled network repeats these primitives hundreds of times. In
+// debug builds inlining them also reserves a stack slot for each temporary.
 pub struct KeyLanes<S, const DESC: bool>(core::marker::PhantomData<S>);
 impl<S: backend::prelude::Simd, V: backend::prelude::SimdBase<S>, const DESC: bool> NetworkLanes<V>
     for KeyLanes<S, DESC>
 {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn sort2(a: V, b: V) -> (V, V) {
         let lo = a.min(b);
         let hi = a.max(b);
         if DESC { (hi, lo) } else { (lo, hi) }
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn reverse_keys<const XOR: usize>(row: V) -> V {
         xor_lanes::<S, V, XOR>(row)
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn sort_pairs_reverse<const XOR: usize>(row: V) -> V {
         compare_exchange_xor::<S, V, XOR, DESC>(row)
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn sort_pairs_distance<const D: usize>(row: V) -> V {
         compare_exchange_xor::<S, V, D, DESC>(row)
     }
