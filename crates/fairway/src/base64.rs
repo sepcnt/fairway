@@ -120,12 +120,6 @@ pub fn decode(input: &[u8], output: &mut [u8]) -> Option<usize> {
     if input.len() < BULK_MIN {
         return decode_tail(input, output);
     }
-    decode_bulk(input, output)
-}
-
-// Keep SIMD dispatch and wide loop state out of the short entry.
-#[inline(never)]
-fn decode_bulk(input: &[u8], output: &mut [u8]) -> Option<usize> {
     let prefix = fairytile::select_simd!(
         s,
         avx512 => x86::decode_avx512(s, input, output),
@@ -134,22 +128,27 @@ fn decode_bulk(input: &[u8], output: &mut [u8]) -> Option<usize> {
         wasm => portable::decode(s, input, output),
         scalar => Some(0),
     )?;
-    let written = prefix / 4 * 3;
     if prefix == input.len() {
-        return Some(written);
+        return Some(output.len());
     }
+    finish_decode(input, output, prefix)
+}
+
+#[inline(never)]
+fn finish_decode(input: &[u8], output: &mut [u8], prefix: usize) -> Option<usize> {
+    let written = prefix / 4 * 3;
     decode_tail(&input[prefix..], &mut output[written..]).map(|tail| written + tail)
 }
 
-#[inline]
+#[inline(always)]
 fn decode_tail(input: &[u8], output: &mut [u8]) -> Option<usize> {
     let (quartets, _) = input.as_chunks::<4>();
-    let Some((&[a, b, c, d], body)) = quartets.split_last() else {
-        return Some(0);
-    };
     let capacity = output.len();
     let (triples, _) = output.as_chunks_mut::<3>();
-    let (last, out) = triples.split_last_mut()?;
+    let padded = input.last() == Some(&b'=');
+    let full = quartets.len() - usize::from(padded);
+    let (body, tail) = quartets.split_at(full);
+    let (out, last) = triples.split_at_mut(full);
     for (&[a, b, c, d], dst) in body.iter().zip(out) {
         let [a, b, c, d] = [a, b, c, d].map(|c| DECODE[c as usize]);
         if (a | b | c | d) & INVALID != 0 {
@@ -158,24 +157,27 @@ fn decode_tail(input: &[u8], output: &mut [u8]) -> Option<usize> {
         *dst = decode_group(a, b, c, d);
     }
 
-    let (a, b) = (value(a)?, value(b)?);
+    let Some(&[a, b, c, _]) = tail.first() else {
+        return Some(capacity);
+    };
+    let [a, b] = [a, b].map(|ch| DECODE[ch as usize]);
+    if (a | b) & INVALID != 0 {
+        return None;
+    }
+    let last = last.first_mut()?;
     if c == b'=' {
-        if d != b'=' || b & 15 != 0 {
+        if b & 15 != 0 {
             return None;
         }
         last[0] = a << 2 | b >> 4;
         return Some(capacity - 2);
     }
-    let c = value(c)?;
-    if d == b'=' {
-        if c & 3 != 0 {
-            return None;
-        }
-        [last[0], last[1], _] = decode_group(a, b, c, 0);
-        return Some(capacity - 1);
+    let c = DECODE[c as usize];
+    if c & (INVALID | 3) != 0 {
+        return None;
     }
-    *last = decode_group(a, b, c, value(d)?);
-    Some(capacity)
+    [last[0], last[1], _] = decode_group(a, b, c, 0);
+    Some(capacity - 1)
 }
 
 const INVALID: u8 = 0x80;
@@ -188,12 +190,6 @@ const DECODE: [u8; 256] = {
     }
     map
 };
-
-#[inline]
-fn value(byte: u8) -> Option<u8> {
-    let value = DECODE[byte as usize];
-    (value != INVALID).then_some(value)
-}
 
 #[inline]
 fn decode_group(a: u8, b: u8, c: u8, d: u8) -> [u8; 3] {

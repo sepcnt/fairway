@@ -22,7 +22,11 @@ pub(super) fn encode(s: Neon, input: &[u8], output: &mut [u8]) -> usize {
                 let (c, d) = cd.split();
                 s.store_four_interleaved_u8x16([a, b, c, d], dst);
             }
-            src.len() * 48 + portable::encode(s, rest, tail)
+            let done = src.len() * 48;
+            if rest.len() < 12 {
+                return done;
+            }
+            done + portable::encode(s, rest, tail)
         },
     )
 }
@@ -69,7 +73,7 @@ pub(super) fn decode(s: Neon, input: &[u8], output: &mut [u8]) -> Option<usize> 
                     a | b | c | d
                 },
             )?;
-            if size == input.len() {
+            if input.len() - size < 16 {
                 return Some(size);
             }
             let tail = portable::decode(s, &input[size..], &mut output[size / 4 * 3..])?;
