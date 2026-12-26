@@ -83,16 +83,15 @@ void RunOriginalBitPack(bool pack) {
 HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
+#include "original-target.h"
+
 namespace hwy {
 HWY_EXPORT(RunOriginalBitPack);
 void DispatchOriginalBitPack(bool pack) { HWY_DYNAMIC_DISPATCH(RunOriginalBitPack)(pack); }
 }  // namespace hwy
 int main(int argc, char** argv) {
   if (argc != 3) return 2;
-  const int64_t target = std::strcmp(argv[1], "AVX2") == 0 ? HWY_AVX2 :
-      std::strcmp(argv[1], "AVX3_ZEN4") == 0 ? HWY_AVX3_ZEN4 : 0;
-  if (!(target & HWY_TARGETS & hwy::SupportedTargets())) return 3;
-  hwy::SetSupportedTargetsForTest(target);
+  if (!fairway_test::SelectTarget(argv[1])) return 3;
   if (std::strcmp(argv[2], "fairway-pack") == 0) {
     hwy::DispatchOriginalBitPack(true);
   } else if (std::strcmp(argv[2], "fairway-unpack") == 0) {

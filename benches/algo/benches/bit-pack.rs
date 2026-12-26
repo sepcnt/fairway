@@ -20,112 +20,48 @@ impl Drop for Batch {
     }
 }
 
-unsafe extern "C" fn fairway_phase(
-    input: *const c_void,
-    output: Raw,
-    lanes: usize,
-    size: usize,
-    bits: usize,
-    blocks: usize,
-    pack: bool,
-) {
-    macro_rules! phase {
-        ($f:ident, $bits:literal, $input:ident, $output:ident, narrow) => {
-            $f::<$bits>($input, $output, lanes, blocks).expect("original block shape");
-        };
-        ($f:ident, $bits:literal, $input:ident, $output:ident, wide) => {
-            $f::<$bits>($input, $output, lanes, blocks, Packing::Fixed)
-                .expect("original block shape");
-        };
-    }
-    macro_rules! width {
-        ($ty:ty, $pack_op:ident, $unpack_op:ident, $mode:ident, $($n:literal),+) => {{
-            let (raw, packed) = (lanes * size * 8, lanes * bits);
+type Case = (usize, usize, Phase);
+
+// Pick the const-generic callback when the fixture is created, just as
+// Highway picks a Pack<BITS> instantiation. Keep width dispatch out of Run.
+macro_rules! cases {
+    ($ty:ty, $pack:ident, $unpack:ident $(, $mode:expr)?; $($bits:literal),+) => {{
+        unsafe extern "C" fn phase<const BITS: usize>(
+            input: *const c_void,
+            output: Raw,
+            lanes: usize,
+            _size: usize,
+            _bits: usize,
+            blocks: usize,
+            pack: bool,
+        ) {
+            let raw = lanes * <$ty>::BITS as usize;
+            let packed = lanes * BITS;
             let (read, write) = if pack { (raw, packed) } else { (packed, raw) };
-            // SAFETY: the pinned fixture supplies these exact block extents and
-            // disjoint buffers. The source is initialized for the current phase.
+            // SAFETY: each callback is paired with its own (size, bits)
+            // fixture, which owns disjoint full blocks for both phases.
             let input = unsafe { slice::from_raw_parts(input.cast::<$ty>(), read * blocks) };
-            let output = unsafe { slice::from_raw_parts_mut(output.cast::<MaybeUninit<$ty>>(), write * blocks) };
-            match bits {
-                $($n => {
-                    if pack {
-                        phase!($pack_op, $n, input, output, $mode);
-                    } else {
-                        phase!($unpack_op, $n, input, output, $mode);
-                    }
-                },)+
-                _ => unreachable!("not a pinned bit-pack case"),
+            let output = unsafe {
+                slice::from_raw_parts_mut(output.cast::<MaybeUninit<$ty>>(), write * blocks)
+            };
+            if pack {
+                $pack::<BITS>(input, output, lanes, blocks $(, $mode)?)
+            } else {
+                $unpack::<BITS>(input, output, lanes, blocks $(, $mode)?)
             }
-        }};
-    }
-    match size {
-        1 => width!(
-            u8,
-            pack8_blocks_fitting,
-            unpack8_blocks,
-            narrow,
-            1,
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8
-        ),
-        2 => width!(
-            u16,
-            pack16_blocks_fitting,
-            unpack16_blocks,
-            narrow,
-            1,
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9,
-            10,
-            11,
-            12,
-            13,
-            14,
-            15,
-            16
-        ),
-        4 => width!(
-            u32,
-            pack32_blocks,
-            unpack32_blocks,
-            wide,
-            1,
-            2,
-            6,
-            11,
-            16,
-            31,
-            32
-        ),
-        8 => width!(
-            u64,
-            pack64_blocks,
-            unpack64_blocks,
-            wide,
-            1,
-            5,
-            12,
-            16,
-            27,
-            31,
-            33,
-            41,
-            61
-        ),
-        _ => unreachable!("not a pinned bit-pack lane type"),
-    }
+            .expect("original block shape");
+        }
+        &[$((size_of::<$ty>(), $bits, phase::<$bits> as Phase)),+]
+    }};
 }
+
+const CASES: [&[Case]; 4] = [
+    cases!(u8, pack8_blocks_fitting, unpack8_blocks; 1, 2, 3, 4, 5, 6, 7, 8),
+    cases!(u16, pack16_blocks_fitting, unpack16_blocks;
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16),
+    cases!(u32, pack32_blocks, unpack32_blocks, Packing::Fixed; 1, 2, 6, 11, 16, 31, 32),
+    cases!(u64, pack64_blocks, unpack64_blocks, Packing::Fixed; 1, 5, 12, 16, 27, 31, 33, 41, 61),
+];
 
 use fairway_bench_algo as support;
 
@@ -138,9 +74,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .configure_from_args();
     let (path, isa) = support::fixture("bit_pack")?;
     let target = support::highway_target(&isa)?;
-    if !matches!(isa.as_str(), "AVX2" | "AVX3_ZEN4" | "NEON") {
-        return Err("unsupported BitPack fixture ISA".into());
-    }
     // SAFETY: the provided file must be this workspace's paired fixture.
     let library = unsafe { Library::new(path)? };
     let (new, bytes, run, delete) = unsafe {
@@ -156,29 +89,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *library.get::<Delete>(b"fairway_bit_pack_delete")?,
         )
     };
-    for (size, widths) in [
-        (1, &[1, 2, 3, 4, 5, 6, 7, 8][..]),
-        (
-            2,
-            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16][..],
-        ),
-        (4, &[1, 2, 6, 11, 16, 31, 32][..]),
-        (8, &[1, 5, 12, 16, 27, 31, 33, 41, 61][..]),
-    ] {
-        for &bits in widths {
-            let row = format!("u{}/{bits}", 8 * size);
-            let mut group = c.benchmark_group(format!("bit-pack/{isa}/{row}"));
-            for (series, phase) in [("Fairway", Some(fairway_phase as Phase)), ("Highway", None)] {
-                let raw = NonNull::new(unsafe { new(size, bits) })
-                    .ok_or("fixture could not create original width")?;
-                let batch = Batch(raw, delete);
-                group.throughput(Throughput::Bytes(unsafe { bytes(raw.as_ptr()) } as u64));
-                group.bench_function(series, |b| {
-                    b.iter(|| black_box(unsafe { run(batch.0.as_ptr(), phase) }));
-                });
-            }
-            group.finish();
+    for &(size, bits, callback) in CASES.into_iter().flatten() {
+        let row = format!("u{}/{bits}", 8 * size);
+        let mut group = c.benchmark_group(format!("bit-pack/{isa}/{row}"));
+        for (series, phase) in [("Fairway", Some(callback)), ("Highway", None)] {
+            let raw = NonNull::new(unsafe { new(size, bits) })
+                .ok_or("fixture could not create original width")?;
+            let batch = Batch(raw, delete);
+            group.throughput(Throughput::Bytes(unsafe { bytes(raw.as_ptr()) } as u64));
+            group.bench_function(series, |b| {
+                b.iter(|| black_box(unsafe { run(batch.0.as_ptr(), phase) }));
+            });
         }
+        group.finish();
     }
     c.final_summary();
     Ok(())

@@ -117,7 +117,6 @@ void* Create(size_t bits) {
 }  // namespace
 
 void* CreateBitPackCase(size_t size, size_t bits) {
-#if HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_ZEN4 || HWY_TARGET == HWY_NEON
   switch (size) {
     case 1: return Create<uint8_t, Pack8>(bits);
     case 2: return Create<uint16_t, Pack16>(bits);
@@ -125,11 +124,6 @@ void* CreateBitPackCase(size_t size, size_t bits) {
     case 8: return Create<uint64_t, Pack64>(bits);
     default: return nullptr;
   }
-#else
-  (void)size;
-  (void)bits;
-  return nullptr;
-#endif
 }
 }  // namespace HWY_NAMESPACE
 }  // namespace hwy
