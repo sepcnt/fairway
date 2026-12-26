@@ -97,14 +97,13 @@ BuildBench MakeTwoByTwo(size_t keys) {
 
 template <size_t Width, bool Pow2, bool Rust>
 class BuildWork {
+  // These builders are serial. Only BuildTwoByTwo uses worker threads.
   using Traits = CuckooTraits<WeakTwoMul, Width, 1, Pow2>;
   using Stock = CuckooTableT<Traits>;
  public:
   BuildWork(size_t count, double epsilon, uint32_t attempts, uint32_t policy)
-      : pool_(MakePool()), keys_(GenerateKeys(count)),
-        epsilon_(epsilon), attempts_(attempts), policy_(policy) {
-    pool_.SetWaitMode(PoolWaitMode::kSpin);
-  }
+      : keys_(GenerateKeys(count)),
+        epsilon_(epsilon), attempts_(attempts), policy_(policy) {}
 
   void* Run() {
     if constexpr (Rust) {
@@ -148,7 +147,6 @@ class BuildWork {
   }
 
  private:
-  ThreadPool pool_;
   AlignedVector<uint32_t> keys_;
   double epsilon_;
   uint32_t attempts_;

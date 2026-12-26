@@ -111,7 +111,7 @@ pub fn register(
                             "{name}: original build/lookup gate failed; no comparison"
                         );
                     });
-                    // Keep only one original spin pool live.
+                    // Keep the Cuckoo2x2 worker pool local to one measurement.
                     let bench = setup(rust).unwrap();
                     let build = black_box(bench.build.expect("fixture builder"));
                     let drop = bench.drop_table.expect("fixture table destructor");
