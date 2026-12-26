@@ -132,12 +132,6 @@ fn tile<S: Simd, V: SimdBase<S, Element: KeyLane>, const ROWS: usize, const DESC
     store_tile::<S, V>(keys, &rows);
 }
 
-#[cfg(any(
-    target_arch = "x86",
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
 #[inline(always)]
 pub(super) fn base_case<
     S: Simd,

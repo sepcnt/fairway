@@ -455,7 +455,6 @@ pub(super) fn select_impl<T: Copy>(
 
 /// Try the narrower VQSort when every high dword is implied by the first
 /// block. Keep the original order on a mismatch so the full-width sort can run.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(super) fn sort_shared_prefix_words<S: Simd>(
     s: S,
     words: &mut [u32],

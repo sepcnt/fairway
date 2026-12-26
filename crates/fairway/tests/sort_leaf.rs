@@ -121,3 +121,27 @@ fn unsigned_qword_order_crosses_the_sign_bit() {
         }
     }
 }
+
+#[test]
+fn shared_high_word_sort_restores_overlapping_tails_and_late_mismatches() {
+    for n in (17..=40).chain([63, 64, 65, 127, 128, 129, 1023, 1024, 1031]) {
+        let mut input: Vec<_> = (0..n)
+            .map(|i| (-73i64 << 32) | i64::from((i as u32).wrapping_mul(0x9e37_79b9)))
+            .collect();
+        for mismatch in [false, true] {
+            if mismatch {
+                input[n - 1] = i64::MIN;
+            }
+            for order in [Order::Ascending, Order::Descending] {
+                let mut expected = input.clone();
+                expected.sort_unstable();
+                if order == Order::Descending {
+                    expected.reverse();
+                }
+                let mut actual = input.clone();
+                sort(&mut actual, order);
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+}

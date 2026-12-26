@@ -79,6 +79,7 @@ pub fn capped_base_case<
         };
     }
     match (ROWS, WIDTH) {
+        (16, 2) => tile!(16, 2, 8),
         (8, 2) => tile!(8, 2, 0),
         (8, 4) => tile!(8, 4, 4),
         (16, 4) => tile!(16, 4, 8),

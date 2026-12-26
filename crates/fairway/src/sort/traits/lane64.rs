@@ -3,16 +3,9 @@
 
 use fairway_simd::{Native, Partition};
 use fairytile::CompressWindow;
-#[cfg(any(
-    target_arch = "x86",
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "wasm32"
-))]
-use fearless_simd::i64x2;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use fearless_simd::{Avx2, Avx512, i64x8, u64x2, u64x4, u64x8};
-use fearless_simd::{i64x4, prelude::*};
+use fearless_simd::{i64x2, i64x4, prelude::*};
 
 use crate::sort::{
     Order,
@@ -453,7 +446,7 @@ pub(in crate::sort) fn network_only(keys: &mut [i64], order: Order) -> bool {
         avx2 => try_short_base_case(s, keys, order, |pair, desc| {
             fairway_simd::x86::compare_exchange_i64_pair_avx2(s, pair, desc)
         }) || network_for::<_, i64x4<_>, CappedBaseCase64>(s, keys, order),
-        portable => network_for::<_, i64x2<_>, GenericBaseCase>(s, keys, order),
+        portable => network_for::<_, i64x4<_>, CappedBaseCase64>(s, keys, order),
         scalar => { let _ = (keys, order); false },
     )
 }
@@ -487,22 +480,20 @@ fn try_short_base_case<S: Simd>(
     true
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn short_base_case<S: Simd, const DESC: bool>(s: S, keys: &mut [i64]) {
     use crate::sort::sorting_networks::base_case;
     // Follow the original BaseCase's narrower register/row aspect.
     match keys.len() {
         ..=16 => base_case::<S, i64x2<_>, 2, 8, DESC>(s, keys),
+        17..=32 if S::i64s::LEN == 2 => base_case::<S, i64x2<_>, 2, 16, DESC>(s, keys),
         17..=32 => base_case::<S, i64x4<_>, 4, 8, DESC>(s, keys),
         _ => base_case::<S, i64x4<_>, 4, 16, DESC>(s, keys),
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 struct CappedBaseCase64;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 impl<S: Simd, V: SimdBase<S, Element = i64>> BaseCase<S, V> for CappedBaseCase64 {
     #[inline(always)]
     fn sort<const DESC: bool>(s: S, keys: &mut [i64]) {
@@ -632,25 +623,18 @@ pub(in crate::sort) fn direct_sort(keys: &mut [i64], order: Order) -> bool {
     if (2..=8).contains(&keys.len()) {
         return crate::sort::order::with_order!(order, DESC => { capped_i64::<DESC>(keys) });
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if (9..=16).contains(&keys.len()) {
-        let done = fairytile::select_simd!(
+        return fairytile::select_simd!(
             s,
-            avx512 => { direct_two_key_rows(s, keys, order); true },
-            avx2 => { direct_two_key_rows(s, keys, order); true },
-            portable => { let _ = s; false },
+            simd => { direct_two_key_rows(s, keys, order); true },
             scalar => false,
         );
-        if done {
-            return true;
-        }
     }
     vector_order::<0, false>(keys, order, 0)
 }
 
 // Same Sort8Rows<2> network as short_base_case, without entering
 // the general selection and partition dispatcher.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn direct_two_key_rows<S: Simd>(s: S, keys: &mut [i64], order: Order) {
     s.vectorize(
@@ -712,7 +696,7 @@ fn vector_order_at_level<const GROUP: u32, const SELECT: bool>(
             true
         },
         portable => {
-            order_narrow::<_, i64x2<_>, PortableTail, GenericBaseCase, GROUP>(s, keys, order, rank);
+            order_narrow::<_, i64x4<_>, PortableTail, CappedBaseCase64, GROUP>(s, keys, order, rank);
             true
         },
         scalar => { let _ = (keys, order, rank); false },

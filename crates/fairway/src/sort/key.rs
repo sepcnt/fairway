@@ -173,7 +173,6 @@ impl Key for u64 {
     }
 
     fn vector_sort(keys: &mut [Self], order: Order) -> bool {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if sort_shared_high_dword(bytemuck::cast_slice_mut(keys), order) {
             return true;
         }
@@ -234,7 +233,6 @@ impl Key for i64 {
     }
 
     fn vector_sort(keys: &mut [Self], order: Order) -> bool {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if sort_shared_high_dword(bytemuck::cast_slice_mut(keys), order) {
             return true;
         }
@@ -254,12 +252,14 @@ impl Key for i64 {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[inline]
 fn sort_shared_high_dword(words: &mut [u32], order: Order) -> bool {
-    use fairytile::dispatch::Tier;
     use fearless_simd::{prelude::*, u32x8};
 
     fn sort<S: Simd>(s: S, words: &mut [u32], order: Order) -> bool {
+        if S::i64s::LEN > 2 && words.len() < 2 * 1024 {
+            return false;
+        }
         // Signed and unsigned 64-bit values with the same high dword have
         // identical order in their low dwords. Flip the low sign bit for i32.
         let prefix = u32x8::splat(s, words[1]);
@@ -269,14 +269,16 @@ fn sort_shared_high_dword(words: &mut [u32], order: Order) -> bool {
         })
     }
 
-    if words.len() < 2 * 1024 {
+    // A 128-bit tier can already benefit beyond the two-lane short cases.
+    // Wider tiers amortize compaction only on long inputs.
+    if cfg!(target_endian = "big") || words.len() <= 2 * 16 {
         return false;
     }
-    match Tier::best() {
-        Tier::Avx512(s) => sort(s, words, order),
-        Tier::Avx2(s) => sort(s, words, order),
-        _ => false,
-    }
+    fairytile::select_simd!(
+        s,
+        simd => sort(s, words, order),
+        scalar => false,
+    )
 }
 
 impl Key for u32 {
