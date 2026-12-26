@@ -145,3 +145,34 @@ fn shared_high_word_sort_restores_overlapping_tails_and_late_mismatches() {
         }
     }
 }
+
+#[cfg(feature = "half")]
+#[test]
+fn half_leaf_retains_nan_payloads_and_signed_zeros() {
+    use fairway::sort::f16;
+    let bits = [
+        0xfc01, 0x7c01, 0xffff, 0x7fff, 0xfc00, 0x7c00, 0x8000, 0, 1, 0x8001, 0x3800, 0xb800,
+    ];
+    for n in 2..=257 {
+        for order in [Order::Ascending, Order::Descending] {
+            let mut keys: Vec<_> = bits
+                .iter()
+                .copied()
+                .cycle()
+                .take(n)
+                .map(f16::from_bits)
+                .collect();
+            let mut expected: Vec<_> = keys.iter().copied().map(f16::to_bits).collect();
+            sort(&mut keys, order);
+            assert!(keys.windows(2).all(|p| p[1].is_nan()
+                || match order {
+                    Order::Ascending => p[0] <= p[1],
+                    Order::Descending => p[0] >= p[1],
+                }));
+            let mut actual: Vec<_> = keys.into_iter().map(f16::to_bits).collect();
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(actual, expected);
+        }
+    }
+}

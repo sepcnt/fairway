@@ -6,7 +6,7 @@ use fearless_simd::{prelude::*, u16x8, u16x16};
 
 use crate::sort::{
     Order,
-    traits::GenericBaseCase,
+    traits::{BaseCase, GenericBaseCase},
     vqsort::partition::{PartitionStore, partition},
     vqsort::recurse_lanes,
 };
@@ -57,13 +57,29 @@ fn order_bits<S: Simd, P: SimdInt<S, Element = u16>, const BLOCK: usize, const D
     keys: &mut [u16],
     rank: Option<usize>,
 ) {
-    recurse_lanes::<S, u16x16<S>, GenericBaseCase, 16, 0, DESC>(
-        s,
-        keys,
-        rank,
-        #[inline(always)]
-        |xs, pivot| partition::<S, P, Halfwords, BLOCK, DESC>(s, xs, pivot),
-    );
+    let split = |xs: &mut [u16], pivot| partition::<S, P, Halfwords, BLOCK, DESC>(s, xs, pivot);
+    if S::u16s::LEN == 8 {
+        recurse_lanes::<S, u16x16<S>, Halfwords, 16, 0, DESC>(s, keys, rank, split);
+    } else {
+        recurse_lanes::<S, u16x16<S>, GenericBaseCase, 16, 0, DESC>(s, keys, rank, split);
+    }
+}
+
+// On 128-bit targets, keep each row in one register through 128 keys.
+// Widen only the last tile to avoid another partition for 129..=256.
+impl<S: Simd> BaseCase<S, u16x16<S>> for Halfwords {
+    #[inline(always)]
+    fn sort<const DESC: bool>(s: S, keys: &mut [u16]) {
+        use crate::sort::sorting_networks::base_case;
+        match keys.len() {
+            9..=16 => base_case::<_, u16x8<_>, 8, 2, DESC>(s, keys),
+            17..=32 => base_case::<_, u16x8<_>, 8, 4, DESC>(s, keys),
+            33..=64 => base_case::<_, u16x8<_>, 8, 8, DESC>(s, keys),
+            65..=128 => base_case::<_, u16x8<_>, 8, 16, DESC>(s, keys),
+            129.. => base_case::<_, u16x16<_>, 16, 16, DESC>(s, keys),
+            _ => <GenericBaseCase as BaseCase<S, u16x8<S>>>::sort::<DESC>(s, keys),
+        }
+    }
 }
 
 #[cfg(feature = "half")]
@@ -89,8 +105,10 @@ fn order_f16_with<S: Simd, P: SimdInt<S, Element = u16>, const BLOCK: usize>(
         || {
             // Nonnegative binary16 values (including +infinity, but not
             // NaNs) have unsigned bit order. Reuse the integer sorter
-            // without two rank-conversion passes on large full sorts.
-            if rank.is_none() && keys.len() >= 1024 && f16_can_sort_bits::<S, P>(s, keys) {
+            // without two rank-conversion passes. With eight lanes this
+            // pays off as soon as the keys span more than one vector.
+            let probe_from = if S::u16s::LEN == 8 { 9 } else { 1024 };
+            if rank.is_none() && keys.len() >= probe_from && f16_can_sort_bits::<S, P>(s, keys) {
                 sort_with::<S, P, BLOCK>(s, keys, order);
                 return;
             }
