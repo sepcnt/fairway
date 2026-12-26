@@ -13,7 +13,7 @@ pub(in crate::sort) fn i32(
     ties: Ties,
     op: IndexOp,
 ) -> bool {
-    if ties == Ties::OriginalOrder && compact_stable(keys, indices, order, op, Some) {
+    if compact_stable(keys, indices, order, ties, op, Some) {
         return true;
     }
     match order {
@@ -28,11 +28,21 @@ fn compact_stable<Key: Copy>(
     keys: &[Key],
     indices: &mut [usize],
     order: Order,
+    ties: Ties,
     op: IndexOp,
     rank: impl Fn(Key) -> Option<i32>,
 ) -> bool {
     let n = keys.len();
-    if n < 128 {
+    // On two-qword tiers even short sorts benefit from the extra lanes.
+    // Wider backends only amortize packing for large stable sorts.
+    let large_stable = n >= 128 && ties == Ties::OriginalOrder;
+    let compact = fairytile::select_simd!(
+        s,
+        avx2 => { let _ = s; large_stable },
+        portable => { let _ = s; n > 16 },
+        scalar => large_stable,
+    );
+    if !compact {
         return false;
     }
     let index_bits = usize::BITS - (n - 1).leading_zeros();
@@ -97,12 +107,10 @@ pub(in crate::sort) fn f32(
 ) -> bool {
     // Accept only exactly represented integers; retain the IEEE rank
     // for fractions, nonfinite values and values outside the signed window.
-    if ties == Ties::OriginalOrder
-        && compact_stable(keys, indices, order, op, |value| {
-            let rank = value as i32;
-            (f64::from(rank) == f64::from(value)).then_some(rank)
-        })
-    {
+    if compact_stable(keys, indices, order, ties, op, |value| {
+        let rank = value as i32;
+        (f64::from(rank) == f64::from(value)).then_some(rank)
+    }) {
         return true;
     }
     #[cfg(target_arch = "x86_64")]

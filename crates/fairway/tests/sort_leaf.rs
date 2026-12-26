@@ -224,3 +224,51 @@ fn record_sort_keeps_values_and_restores_partial_compaction() {
         }
     }
 }
+
+#[test]
+fn packed_indices_keep_ties_and_fall_back_on_a_fractional_tail() {
+    use fairway::sort::{IndexKey, Ties, arg_sort_with_scratch};
+    fn check<T: IndexKey + PartialOrd>(keys: &[T]) {
+        let n = keys.len();
+        for order in [Order::Ascending, Order::Descending] {
+            let mut expected: Vec<_> = (0..n).collect();
+            expected.sort_by(|&a, &b| {
+                let cmp = keys[a].partial_cmp(&keys[b]).unwrap();
+                if order == Order::Descending {
+                    cmp.reverse()
+                } else {
+                    cmp
+                }
+            });
+            for ties in [Ties::OriginalOrder, Ties::Arbitrary] {
+                let mut indices = vec![n; n + 1];
+                arg_sort_with_scratch(keys, &mut indices, &mut vec![0; n], order, ties);
+                assert_eq!(indices.pop(), Some(n));
+                if ties == Ties::OriginalOrder {
+                    assert_eq!(indices, expected);
+                } else {
+                    assert!(
+                        indices
+                            .iter()
+                            .zip(&expected)
+                            .all(|(&a, &b)| keys[a] == keys[b])
+                    );
+                    indices.sort_unstable();
+                    assert!(indices.into_iter().eq(0..n));
+                }
+            }
+        }
+    }
+    for n in [16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129] {
+        let mut keys: Vec<_> = (0..n).map(|i| -1 - (i * 13 % 29)).collect();
+        check(&keys);
+        *keys.last_mut().unwrap() = i32::MIN;
+        check(&keys);
+        let mut fp: Vec<_> = (0..n).map(|i| (i % 9) as f64).collect();
+        for tail in [f64::from(u32::MAX), -0.0, 0.125, f64::NEG_INFINITY] {
+            *fp.last_mut().unwrap() = tail;
+            check(&fp);
+            check(&fp.iter().map(|&x| x as f32).collect::<Vec<_>>());
+        }
+    }
+}

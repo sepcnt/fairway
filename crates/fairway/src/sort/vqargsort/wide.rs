@@ -21,7 +21,7 @@ pub(in crate::sort) fn f64_order(
 #[inline]
 fn pack<const DESC: bool>(keys: &[f64], mut write: impl FnMut(usize, u128)) {
     #[cfg(target_pointer_width = "64")]
-    if keys.len() >= 128 && u32::try_from(keys.len() - 1).is_ok() {
+    if keys.len() > 16 && u32::try_from(keys.len() - 1).is_ok() {
         let center = if keys[0] < 0.0 { 0.0 } else { 2_147_483_648.0 };
         let mut complete = true;
         for (index, &key) in keys.iter().enumerate() {
