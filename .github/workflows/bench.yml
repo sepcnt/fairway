@@ -1,0 +1,41 @@
+name: Full Criterion sweep
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ci]
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.isa }} / ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        isa: [AVX2, NEON]
+        suite: [core, math, examples, cuckoo, sort]
+        include:
+          # These two stock drivers only accept x86 targets.
+          - {isa: AVX2, suite: image}
+          - {isa: AVX2, suite: btree}
+    runs-on: ${{ matrix.isa == 'NEON' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: true
+          persist-credentials: false
+      - if: matrix.suite == 'btree'
+        run: sudo apt-get update && sudo apt-get install -y libabsl-dev
+      - name: Run all registered cases in the shard
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          bash patches/apply-fearless-simd.sh
+          bash .github/criterion/sweep.sh ${{ matrix.isa }} ${{ matrix.suite }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: bench-${{ matrix.isa }}-${{ matrix.suite }}
+          path: ${{ runner.temp }}/bench-${{ matrix.isa }}-${{ matrix.suite }}/report

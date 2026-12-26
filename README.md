@@ -16,6 +16,21 @@ crate wraps platform instructions behind safe interfaces. The remaining
 For Highway comparison benchmarks, also run
 `git submodule update --init upstream/highway`.
 
+## Highway benchmarks
+
+The **Full Criterion sweep** runs every stock bench target without case
+filters. Each shard gets its own runner; fixtures build in parallel, then the
+timed workloads run serially. The artifacts contain per-bench logs and
+`times.csv` with paired means in ns (negative elapsed deltas favor Fairway).
+These short runs screen for regressions. Use the longer CI measurements and
+interleaved comparisons before accepting a change.
+
+To reproduce a shard after the setup above, install CMake and Ninja, then run
+`bash .github/criterion/sweep.sh AVX2 core`. Use `AVX2` on Linux x64 or
+`NEON` on Apple Silicon with `core`, `math`, `examples`, `cuckoo` or `sort`.
+The x64 jobs also cover `image` and `btree` (requires Abseil). On Sapphire
+Rapids use `AVX3_SPR` for `core`, `math` and `sort`.
+
 ## SIMD changes
 
 - Keep algorithm code generic over SIMD tokens. Gate only target-specific

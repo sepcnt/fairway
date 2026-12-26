@@ -31,11 +31,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let once: Once = unsafe { *library.get(b"fairway_stream_triad_once")? };
     let validate: Validate = unsafe { *library.get(b"fairway_stream_triad_validate")? };
     let drop_state: DropState = unsafe { *library.get(b"fairway_stream_triad_drop")? };
-    let native_target: unsafe extern "C" fn() -> i64 =
-        unsafe { *library.get(b"fairway_cuckoo_native_target")? };
-    if unsafe { native_target() } != target {
-        return Err("linked Fairway ISA does not match the selected original target".into());
-    }
     for (variant, row) in rows.into_iter().enumerate() {
         let mut group = criterion.benchmark_group(format!("stream-triad/{isa}/{row}/20000025"));
         group.sampling_mode(SamplingMode::Flat);

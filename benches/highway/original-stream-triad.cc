@@ -49,6 +49,8 @@ int main(int argc, char** argv) {
   return hwy::AcceptStreamTriad();
 }
 #else
+extern "C" int64_t fairway_tutorial_native_target();
+
 namespace hwy {
 namespace {
 struct TriadState {
@@ -88,6 +90,7 @@ bool ValidTriad(TriadState& state, uint32_t variant) {
 
 extern "C" void* fairway_stream_triad_prepare(int64_t target, uint32_t variant, bool rust) {
   if (variant > 3 || !(SupportedTargets() & target) ||
+      (rust && fairway_tutorial_native_target() != target) ||
       (variant == 3 && ThreadPool::MaxThreads() + 1 > 8)) return nullptr;
   SetSupportedTargetsForTest(target);
 #include "pinned_stream_triad_setup.inc"
