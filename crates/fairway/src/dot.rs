@@ -304,12 +304,11 @@ use half::prelude::HalfFloatSliceExt;
 macro_rules! dispatch_bf16 {
     ($apply:ident) => {{
         use super::dot;
-        use fearless_simd::Simd as _;
         macro_rules! run {
-            ($s:ident) => {
-                $s.vectorize(#[inline(always)] || $apply!(dot::bf16_vector, $s))
+            ($s:ident, $backend:ident) => {
+                $apply!(simd $s, $backend)
             };
-            ($s:ident, $feature:ident) => {
+            ($s:ident, $backend:ident, $feature:ident) => {
                 if let Some(bf) = fairway_simd::$feature::new($s) {
                     bf.vectorize(#[inline(always)] |token| {
                         $apply!(dot::bf16_native_vector, token.base(),
@@ -317,16 +316,16 @@ macro_rules! dispatch_bf16 {
                             |acc, x, y| token.dot_pairs(acc, x, y))
                     })
                 } else {
-                    run!($s)
+                    run!($s, $backend)
                 }
             };
         }
         fairytile::select_simd!(
             s,
-            avx512 => run!(s, Avx512Bf16),
-            avx2 => run!(s),
-            neon => run!(s, NeonBf16),
-            wasm => run!(s),
+            avx512 => run!(s, Avx512, Avx512Bf16),
+            avx2 => run!(s, Avx2),
+            neon => run!(s, Neon, NeonBf16),
+            wasm => run!(s, WasmSimd128),
             scalar => $apply!(dot::bf16_scalar),
         )
     }};
@@ -344,6 +343,9 @@ pub(crate) use dispatch_bf16;
 pub fn bf16(a: &[Bf16], b: &[Bf16]) -> f32 {
     let n = a.len().min(b.len());
     macro_rules! apply {
+        (simd $s:ident, $backend:ident) => {
+            $s.vectorize(#[inline(always)] || bf16_vector($s, &a[..n], &b[..n]))
+        };
         ($kernel:path $(, $arg:expr)*) => {
             $kernel($($arg,)* &a[..n], &b[..n])
         };

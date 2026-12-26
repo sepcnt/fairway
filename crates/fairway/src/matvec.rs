@@ -76,34 +76,22 @@ fn write_rows<A, B, R: Copy>(
         return;
     }
 
-    // Specialize small rows, then groups of eight with or without a
-    // separate bias column. Share the vector loads across rows.
-    macro_rules! fixed_rows {
-        ($($n:literal),+) => {
-            match vector.len() {
-                $($n => {
-                    let v = &vector[..$n];
-                    for (dst, row) in output.iter_mut().zip(matrix.as_chunks::<$n>().0) {
-                        *dst = dot(row, v);
+    // A fixed width lets short rows share the vector loads.
+    if size_of::<R>() >= 4 && vector.len() <= 64 {
+        'width: {
+            macro_rules! rows {
+                ($i:literal) => {
+                    if vector.len() == $i + 1 {
+                        let v = &vector[..$i + 1];
+                        for (dst, row) in output.iter_mut().zip(matrix.as_chunks::<{ $i + 1 }>().0) {
+                            *dst = dot(row, v);
+                        }
+                        break 'width;
                     }
-                    true
-                })+
-                _ => false,
+                };
             }
-        };
-    }
-    // Extend f32 outputs through 32 columns and one past each group.
-    // Doing this for f64 can push its existing kernels out of line.
-    if size_of::<R>() == 4
-        && fixed_rows!(
-            17, 18, 19, 20, 21, 22, 25, 26, 27, 28, 29, 30, 33, 41, 49, 57
-        )
-        || size_of::<R>() >= 4
-            && fixed_rows!(
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 31, 32, 39, 40, 47,
-                48, 55, 56, 63, 64
-            )
-    {
+            fairytile::unroll!(64, rows!);
+        }
         if let Some(bias) = bias {
             for (dst, bias) in output.iter_mut().zip(bias) {
                 *dst = add(*dst, bias);
@@ -149,78 +137,97 @@ macro_rules! product {
     };
 }
 
-// Select the target once per serial matrix or parallel output chunk.
-macro_rules! float_product {
-    ($name:ident, $accumulate:ident, $add:expr) => {
-        float_product!(
-            $name, $name, $accumulate,
-            |a: &[$name], b: &[$name]| a.iter().zip(b).map(|(&a, &b)| a * b).sum(),
-            $add
-        );
-    };
-    ($name:ident, $ty:ty, $accumulate:ident, $scalar:expr, $add:expr) => {
-        product!($name, $ty, $ty, $ty, |matrix, vector, bias, output| {
-            use fearless_simd::prelude::*;
-            fairytile::select_simd!(
-                s,
-                simd => s.vectorize(
+// Passing slices across the feature boundary directly lets the compiler
+// keep vector loads outside the row loop, even for large sets of widths.
+macro_rules! row_kernel {
+    ($backend:ident, $token:ident, $mat:ty, $vec:ty, $out:ty,
+            ($m:ident, $v:ident, $b:ident, $o:ident), |$s:ident, $x:ident, $y:ident| $dot:expr, $add:expr) => {{
+        fearless_simd::kernel!(
+            #[inline(always)]
+            fn run($s: $backend, m: &[$mat], v: &[$vec], b: Option<&[$vec]>, o: &mut [$out]) {
+                write_rows(
+                    m,
+                    v,
+                    b,
+                    o,
                     #[inline(always)]
-                    || write_rows(
-                        matrix, vector, bias, output,
-                        #[inline(always)]
-                        |a, b| dot::$accumulate(s, a, b),
-                        $add,
-                    ),
-                ),
-                scalar => write_rows(
-                    matrix, vector, bias, output,
-                    $scalar,
+                    |$x, $y| $dot,
                     $add,
-                ),
-            );
-        });
-    };
+                );
+            }
+        );
+        run($token, $m, $v, $b, $o)
+    }};
 }
+
+macro_rules! float_product {
+        ($name:ident, $kernel:ident, $add:expr) => {
+            float_product!(
+                $name, $name, $name, $name, |s, a, b| dot::$kernel(s, a, b),
+                |a: &[$name], b: &[$name]| a.iter().zip(b).map(|(&a, &b)| a * b).sum(),
+                $add
+            );
+        };
+        ($name:ident, $mat:ty, $vec:ty, $out:ty,
+            |$s:ident, $x:ident, $y:ident| $dot:expr, $scalar:expr, $add:expr) => {
+            product!($name, $mat, $vec, $out, |m, v, b, o| {
+                macro_rules! run {
+                    ($token:ident, $backend:ident) => {
+                        row_kernel!($backend, $token, $mat, $vec, $out, (m, v, b, o),
+                            |$s, $x, $y| $dot, $add)
+                    };
+                }
+                fairytile::select_simd!(
+                    s,
+                    avx512 => run!(s, Avx512),
+                    avx2 => run!(s, Avx2),
+                    neon => run!(s, Neon),
+                    wasm => run!(s, WasmSimd128),
+                    scalar => write_rows(m, v, b, o, $scalar, $add),
+                );
+            });
+        };
+    }
 
 float_product!(f32, accumulate_f32, |a, &b| a + b);
 // Match Highway's AddScalar, which does the final bias addition in f32.
 float_product!(f64, accumulate_f64, |a, &b| f64::from(a as f32 + b as f32));
 
 #[cfg(feature = "half")]
-float_product!(f16, dot::F16, f16_vector, dot::f16_scalar, |a, b| {
-    dot::F16::from_f32(a.to_f32() + b.to_f32())
-});
+float_product!(
+    f16,
+    dot::F16,
+    dot::F16,
+    dot::F16,
+    |s, a, b| dot::f16_vector(s, a, b),
+    dot::f16_scalar,
+    |a, b| dot::F16::from_f32(a.to_f32() + b.to_f32())
+);
 
 #[cfg(feature = "half")]
-product!(bf16_f32, dot::Bf16, f32, f32, |m, v, b, o| {
-    use fearless_simd::prelude::*;
-    fairytile::select_simd!(
-        s,
-        simd => s.vectorize(
-            #[inline(always)]
-            || write_rows(
-                m, v, b, o,
-                #[inline(always)]
-                |mat, vec| dot::f32_bf16_vector(s, vec, mat),
-                |a, &b| a + b,
-            ),
-        ),
-        scalar => write_rows(
-            m, v, b, o,
-            |mat, vec| dot::f32_bf16_scalar(vec, mat),
-            |a, &b| a + b,
-        ),
-    );
-});
+float_product!(
+    bf16_f32,
+    dot::Bf16,
+    f32,
+    f32,
+    |s, mat, vec| dot::f32_bf16_vector(s, vec, mat),
+    |mat, vec| dot::f32_bf16_scalar(vec, mat),
+    |a, &b| a + b
+);
+
 #[cfg(feature = "half")]
 product!(bf16, dot::Bf16, dot::Bf16, f32, |m, v, b, o| {
     let add = |x: f32, y: &dot::Bf16| x + y.to_f32();
     macro_rules! rows {
-        ($kernel:path) => { write_rows(m, v, b, o, $kernel, add) };
-        ($kernel:path, $($arg:expr),+) => {
-            // Keep the row dot inside the selected target-feature context.
-            write_rows(m, v, b, o, #[inline(always)] |x, y| $kernel($($arg,)+ x, y), add)
-        };
-    }
+            (simd $token:ident, $backend:ident) => {
+                row_kernel!($backend, $token, dot::Bf16, dot::Bf16, f32, (m, v, b, o),
+                    |s, x, y| dot::bf16_vector(s, x, y), |a, b| a + b.to_f32())
+            };
+            ($kernel:path) => { write_rows(m, v, b, o, $kernel, add) };
+            ($kernel:path, $($arg:expr),+) => {
+                // Keep the row dot inside the selected target-feature context.
+                write_rows(m, v, b, o, #[inline(always)] |x, y| $kernel($($arg,)+ x, y), add)
+            };
+        }
     dot::dispatch_bf16!(rows);
 });
