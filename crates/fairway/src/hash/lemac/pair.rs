@@ -37,12 +37,21 @@ impl<const S: usize> Accumulator<S> {
     #[inline(always)]
     pub(super) fn absorb_pair<const WIDE: bool>(&mut self, pair: AesPair, input: &[u8]) {
         let mut stripe = Stripe::paired(&self.words, Some(&self.delay));
-        // A buffered update flushes just one two-step unit.
-        if let [a, b] = input.as_chunks::<STEP>().0 {
-            stripe.step(pair, Stripe::load_pair(a));
-            stripe.step(pair, Stripe::load_pair(b));
-        } else {
-            stripe.absorb_pair::<WIDE>(pair, input);
+        // The wider register file can also keep two flushes unrolled
+        // without slowing the more common single-buffer update.
+        match input.as_chunks::<STEP>().0 {
+            [a, b] => {
+                stripe.step(pair, Stripe::load_pair(a));
+                stripe.step(pair, Stripe::load_pair(b));
+            }
+            steps @ [_, _, _, _] if WIDE => {
+                for step in steps {
+                    stripe.step(pair, Stripe::load_pair(step));
+                }
+            }
+            _ => {
+                stripe.absorb_pair::<WIDE>(pair, input);
+            }
         }
         for (row, word) in self.words.iter_mut().zip(stripe.words) {
             row.copy_from_slice(&word.halves());
