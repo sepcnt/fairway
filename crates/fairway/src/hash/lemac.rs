@@ -224,7 +224,12 @@ impl<const S: usize> Accumulator<S> {
         let data = input.as_chunks::<16>().0;
         for s in 0..S {
             let mut stripe = Self::stripe(aes, s, &self.words, Some(&self.delay));
-            stripe.absorb::<A, S, false>(aes, s, data);
+            if data.len() == 8 * S {
+                stripe.step(aes, Self::load_step(aes, s, data));
+                stripe.step(aes, Self::load_step(aes, s, &data[4 * S..]));
+            } else {
+                stripe.absorb::<A, S, false>(aes, s, data);
+            }
             for (row, word) in self.words.iter_mut().zip(stripe.words) {
                 row[s] = aes.bytes(word);
             }
