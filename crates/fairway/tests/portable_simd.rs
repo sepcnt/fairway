@@ -83,3 +83,66 @@ fn fast_log_normal_and_mixed_packets_agree() {
 
     fairytile::select_simd!(s, simd => check(s), scalar => ());
 }
+
+#[test]
+fn inner_products_use_the_common_prefix_and_wrap_integers() {
+    let a =
+        core::array::from_fn::<_, 261, _>(|i| if i < 3 { i16::MIN } else { (i * 17407) as i16 });
+    let b = a.map(|x| {
+        if x == i16::MIN {
+            x
+        } else {
+            x.wrapping_add(277)
+        }
+    });
+    let wide = a.map(|x| i32::from(x) << 9);
+    let other = b.map(i32::from);
+    for n in 0..=259 {
+        let expected = a.iter().zip(&b[..n]).fold(0i32, |sum, (&x, &y)| {
+            sum.wrapping_add(i32::from(x) * i32::from(y))
+        });
+        assert_eq!(dot::i16(&a, &b[..n]), expected);
+        assert_eq!(dot::i16(&a[..n], &b), expected);
+        assert_eq!(
+            dot::i32(&wide, &other[..n]),
+            dot::i32_scalar(&wide, &other[..n])
+        );
+    }
+}
+
+#[test]
+fn dot_and_matvec_cover_partial_and_empty_rows() {
+    use fairway::matvec;
+    let data = core::array::from_fn::<_, { 3 * 129 }, _>(|i| (i % 37) as f32 - 11.0);
+    let v = core::array::from_fn::<_, 129, _>(|i| (i % 17) as f32 - 8.0);
+    let doubles = data.map(f64::from);
+    let v64 = v.map(f64::from);
+    for cols in 0..=129 {
+        let mut actual = [0.0; 3];
+        let mut actual64 = [0.0; 3];
+        matvec::f32(&data[..3 * cols], &v[..cols], None, &mut actual, None).unwrap();
+        matvec::f64(
+            &doubles[..3 * cols],
+            &v64[..cols],
+            None,
+            &mut actual64,
+            None,
+        )
+        .unwrap();
+        for row in 0..3 {
+            let start = row * cols;
+            let expected: f32 = data[start..]
+                .iter()
+                .zip(&v[..cols])
+                .map(|(x, y)| x * y)
+                .sum();
+            assert_eq!(actual[row], expected);
+            assert_eq!(dot::f32(&data[start..], &v[..cols]), expected);
+            assert_eq!(actual64[row], f64::from(expected));
+            assert_eq!(
+                dot::f64(&v64[..cols], &doubles[start..]),
+                f64::from(expected)
+            );
+        }
+    }
+}

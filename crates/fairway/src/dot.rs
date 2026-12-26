@@ -5,49 +5,61 @@ use fearless_simd::prelude::*;
 #[cfg(feature = "half")]
 pub use half::{bf16 as Bf16, f16 as F16};
 
+// Pass the two slices directly through the target-feature boundary. Trim
+// them inside the kernel so the vector loops share a single trip count.
 macro_rules! dot_dispatch {
-    ($name:ident, $kernel:ident, $scalar:ty, $wide:ident, $middle:ident, $narrow:ident, $fallback:expr) => {
-        #[doc = concat!("Inner product over the common prefix of two `", stringify!($scalar), "` slices.")]
-        pub fn $name(a: &[$scalar], b: &[$scalar]) -> $scalar {
-            let n = a.len().min(b.len());
-            let (a, b) = (&a[..n], &b[..n]);
+    ($(#[$doc:meta])* $name:ident, $kernel:ident, $input:ty => $output:ty, $fallback:expr) => {
+        $(#[$doc])*
+        #[inline]
+        pub fn $name(a: &[$input], b: &[$input]) -> $output {
+            macro_rules! run {
+                ($token:ident, $backend:ident) => {{
+                    fearless_simd::kernel!(
+                        #[inline(always)]
+                        fn run(s: $backend, a: &[$input], b: &[$input]) -> $output {
+                            let n = a.len().min(b.len());
+                            $kernel(s, &a[..n], &b[..n])
+                        }
+                    );
+                    run($token, a, b)
+                }};
+            }
             fairytile::select_simd!(
                 s,
-                avx512 => { s.vectorize(|| $kernel::<_, fearless_simd::$wide<_>>(s, a, b)) },
-                avx2 => { s.vectorize(|| $kernel::<_, fearless_simd::$middle<_>>(s, a, b)) },
-                portable => { s.vectorize(|| $kernel::<_, fearless_simd::$narrow<_>>(s, a, b)) },
-                scalar => { ($fallback)(a, b) },
+                avx512 => run!(s, Avx512),
+                avx2 => run!(s, Avx2),
+                neon => run!(s, Neon),
+                wasm => run!(s, WasmSimd128),
+                scalar => ($fallback)(a, b),
             )
         }
     };
 }
 
+// Four independent sums hide multiply-add latency. Process up to three
+// remaining vectors before falling back to a strictly shorter scalar tail.
 macro_rules! dot_kernel {
-    ($vis:vis $name:ident, $scalar:ty, $ops:ident, $zero:expr, $mac:expr, $tail:expr) => {
+    ($vis:vis $name:ident, $t:ty, $lanes:ident,
+        $zero:expr, $mac:expr, $tail:expr) => {
         #[inline(always)]
-        $vis fn $name<S: Simd, V: SimdBase<S, Element = $scalar> + $ops<S>>(
-            s: S,
-            a: &[$scalar],
-            b: &[$scalar],
-        ) -> $scalar {
-            let lanes = V::LEN;
-            let mut sums = [V::splat(s, $zero); 4];
+        $vis fn $name<S: Simd>(s: S, a: &[$t], b: &[$t]) -> $t {
+            let lanes = S::$lanes::LEN;
+            let mut sums = [S::$lanes::splat(s, $zero); 4];
             let mut aa = a.chunks_exact(4 * lanes);
             let mut bb = b.chunks_exact(4 * lanes);
-            for (x, y) in aa.by_ref().zip(bb.by_ref()) {
-                macro_rules! mac {
-                    ($i:literal) => {
-                        let row = $i * lanes..($i + 1) * lanes;
-                        sums[$i] = ($mac)(V::from_slice(s, &x[row.clone()]), V::from_slice(s, &y[row]), sums[$i]);
-                    };
+            for (a, b) in aa.by_ref().zip(bb.by_ref()) {
+                for (i, sum) in sums.iter_mut().enumerate() {
+                    let row = i * lanes..(i + 1) * lanes;
+                    let x = S::$lanes::from_slice(s, &a[row.clone()]);
+                    let y = S::$lanes::from_slice(s, &b[row]);
+                    *sum = ($mac)(x, y, *sum);
                 }
-                fairytile::unroll!(4, mac!);
             }
             let [mut x, y, z, w] = sums;
             let mut aa = aa.remainder().chunks_exact(lanes);
             let mut bb = bb.remainder().chunks_exact(lanes);
             for (a, b) in aa.by_ref().zip(bb.by_ref()) {
-                x = ($mac)(V::from_slice(s, a), V::from_slice(s, b), x);
+                x = ($mac)(S::$lanes::from_slice(s, a), S::$lanes::from_slice(s, b), x);
             }
             ($tail)(((x + y) + (z + w)).reduce_sum(), aa.remainder(), bb.remainder())
         }
@@ -55,37 +67,34 @@ macro_rules! dot_kernel {
 }
 
 macro_rules! float_dot {
-    ($name:ident, $kernel:ident, $scalar:ty, $wide:ident, $middle:ident, $narrow:ident) => {
+    ($name:ident, $kernel:ident, $packet:ident) => {
         dot_dispatch!(
-            $name,
-            $kernel,
-            $scalar,
-            $wide,
-            $middle,
-            $narrow,
-            |a: &[$scalar], b: &[$scalar]| { a.iter().zip(b).map(|(&x, &y)| x * y).sum() }
+            #[doc = concat!("Inner product over the common prefix of two `", stringify!($name), "` slices.")]
+            $name, $kernel, $name => $name,
+            |a: &[$name], b: &[$name]| a.iter().zip(b).map(|(&x, &y)| x * y).sum()
         );
         dot_kernel!(
-            pub(crate) $kernel,
-            $scalar,
-            SimdFloat,
-            0.0,
-            |x: V, y, acc| x.mul_add(y, acc),
-            |sum, a: &[$scalar], b: &[$scalar]| sum
-                + a.iter().zip(b).map(|(&x, &y)| x * y).sum::<$scalar>()
+            pub(crate) $kernel, $name, $packet, 0.0,
+            |x: S::$packet, y, acc| x.mul_add(y, acc),
+            |sum, a: &[$name], b: &[$name]| {
+                sum + a.iter().zip(b).map(|(&x, &y)| x * y).sum::<$name>()
+            }
         );
     };
 }
 
-float_dot!(f32, accumulate_f32, f32, f32x16, f32x8, f32x4);
-float_dot!(f64, accumulate_f64, f64, f64x8, f64x4, f64x2);
-dot_dispatch!(i32, accumulate_i32, i32, i32x16, i32x8, i32x4, i32_scalar);
+float_dot!(f32, accumulate_f32, f32s);
+float_dot!(f64, accumulate_f64, f64s);
+dot_dispatch!(
+    /// Inner product over the common prefix of two `i32` slices, wrapping in 32 bits.
+    i32, accumulate_i32, i32 => i32, i32_scalar
+);
 dot_kernel!(
     accumulate_i32,
     i32,
-    SimdInt,
+    i32s,
     0,
-    |x: V, y, acc| x * y + acc,
+    |x: S::i32s, y, acc| x * y + acc,
     accumulate_i32_scalar
 );
 
@@ -187,37 +196,45 @@ fn accumulate_u8<S: Simd>(s: S, a: &[u8], b: &[u8]) -> u32 {
         .wrapping_add(u8_scalar(a.remainder(), b.remainder()))
 }
 
-/// Widening inner product. The accumulator wraps in 32 bits.
-pub fn i16(a: &[i16], b: &[i16]) -> i32 {
-    let n = a.len().min(b.len());
-    let (a, b) = (&a[..n], &b[..n]);
-    fairytile::select_simd!(
-        s,
-        avx512 => s.vectorize(|| accumulate_i16(s, a, b)),
-        avx2 => s.vectorize(|| accumulate_i16(s, a, b)),
-        portable => s.vectorize(|| accumulate_i16(s, a, b)),
-        scalar => accumulate_i16_scalar(0, a, b),
-    )
-}
-
+dot_dispatch!(
+    /// Widening inner product over the common prefix, wrapping in 32 bits.
+    i16, accumulate_i16, i16 => i32, i16_scalar
+);
 #[inline(always)]
-fn accumulate_i16<S: Simd>(s: S, a: &[i16], b: &[i16]) -> i32 {
+fn accumulate_i16<S: fairway_simd::Native>(s: S, a: &[i16], b: &[i16]) -> i32 {
     let lanes = S::i16s::LEN;
-    let mut lo = S::i32s::splat(s, 0);
-    let mut hi = lo;
-    let mut aa = a.chunks_exact(2 * lanes);
-    let mut bb = b.chunks_exact(2 * lanes);
-    for (a, b) in aa.by_ref().zip(bb.by_ref()) {
-        let (a0, a1) = a.split_at(lanes);
-        let (b0, b1) = b.split_at(lanes);
-        lo += S::i16s::from_slice(s, a0).pairwise_dot_product(S::i16s::from_slice(s, b0));
-        hi += S::i16s::from_slice(s, a1).pairwise_dot_product(S::i16s::from_slice(s, b1));
+    if a.len() < lanes {
+        return i16_scalar(a, b);
     }
-    accumulate_i16_scalar((lo + hi).reduce_sum(), aa.remainder(), bb.remainder())
+    let load = |x: &[i16]| S::i16s::from_slice(s, &x[..lanes]);
+    let mut sums = [[S::i32s::splat(s, 0); 2]; 2];
+    let (mut x, mut y) = (a, b);
+    while x.len() >= 2 * lanes {
+        for (i, sum) in sums.iter_mut().enumerate() {
+            let offset = i * lanes;
+            s.accumulate_i16_products(sum, load(&x[offset..]), load(&y[offset..]));
+        }
+        x = &x[2 * lanes..];
+        y = &y[2 * lanes..];
+    }
+    if x.len() >= lanes {
+        s.accumulate_i16_products(&mut sums[0], load(x), load(y));
+        x = &x[lanes..];
+    }
+    if !x.is_empty() {
+        // End the last load exactly at the end of the common prefix.
+        // Masking just one factor cancels the already counted products.
+        let start = a.len() - lanes;
+        let keep = S::i16s::from_fn(s, |i| i as i16).simd_ge((lanes - x.len()) as i16);
+        let last = keep.select(load(&a[start..]), S::i16s::splat(s, 0));
+        s.accumulate_i16_products(&mut sums[1], last, load(&b[start..]));
+    }
+    let [[a, b], [c, d]] = sums;
+    ((a + b) + (c + d)).reduce_sum()
 }
 
-fn accumulate_i16_scalar(sum: i32, a: &[i16], b: &[i16]) -> i32 {
-    a.iter().zip(b).fold(sum, |acc, (&x, &y)| {
+fn i16_scalar(a: &[i16], b: &[i16]) -> i32 {
+    a.iter().zip(b).fold(0i32, |acc, (&x, &y)| {
         acc.wrapping_add(i32::from(x) * i32::from(y))
     })
 }

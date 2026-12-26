@@ -3,6 +3,13 @@ use fearless_simd::{i32x4, i32x8, i64x4, mask32x4, mask32x8, mask64x4, prelude::
 
 /// Native-width operations with portable defaults and backend-specific fast paths.
 pub trait Native: Simd {
+    /// Add signed products to a wrapping horizontal sum. Only the total
+    /// across both accumulators is specified, not the grouping of lanes.
+    #[inline(always)]
+    fn accumulate_i16_products(self, sum: &mut [Self::i32s; 2], a: Self::i16s, b: Self::i16s) {
+        sum[0] += a.pairwise_dot_product(b);
+    }
+
     #[inline(always)]
     fn mul_high_i16s(self, a: Self::i16s, b: Self::i16s) -> Self::i16s {
         let (lo, hi) = a.widening_mul(b);
@@ -249,6 +256,14 @@ mod neon {
     use crate::partition::*;
     use fearless_simd::{Neon, u8x16, u8x32};
     impl Native for Neon {
+        #[inline(always)]
+        fn accumulate_i16_products(self, sum: &mut [Self::i32s; 2], a: Self::i16s, b: Self::i16s) {
+            // Accumulate both halves independently via SMLAL and SMLAL2.
+            let (lo, hi) = a.widening_mul(b);
+            sum[0] += lo;
+            sum[1] += hi;
+        }
+
         #[inline(always)]
         fn partition_i32x8(
             self,

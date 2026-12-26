@@ -115,29 +115,20 @@ macro_rules! product {
 
 // Select the target once per serial matrix or parallel output chunk.
 macro_rules! float_product {
-    ($name:ident, $accumulate:ident, $wide:ident, $middle:ident, $narrow:ident, $add:expr) => {
+    ($name:ident, $accumulate:ident, $add:expr) => {
         product!($name, $name, $name, $name, |matrix, vector, bias, output| {
             use fearless_simd::prelude::*;
-            macro_rules! target {
-                ($s:ident, $packet:ident) => {
-                    $s.vectorize(
-                        #[inline(always)]
-                        || {
-                            write_rows(
-                                matrix, vector, bias, output,
-                                #[inline(always)]
-                                |a, b| dot::$accumulate::<_, fearless_simd::$packet<_>>($s, a, b),
-                                $add,
-                            )
-                        },
-                    )
-                }
-            }
             fairytile::select_simd!(
                 s,
-                avx512 => target!(s, $wide),
-                avx2 => target!(s, $middle),
-                portable => target!(s, $narrow),
+                simd => s.vectorize(
+                    #[inline(always)]
+                    || write_rows(
+                        matrix, vector, bias, output,
+                        #[inline(always)]
+                        |a, b| dot::$accumulate(s, a, b),
+                        $add,
+                    ),
+                ),
                 scalar => write_rows(
                     matrix, vector, bias, output,
                     |a: &[$name], b: &[$name]| a.iter().zip(b).map(|(&a, &b)| a * b).sum(),
@@ -148,11 +139,9 @@ macro_rules! float_product {
     };
 }
 
-float_product!(f32, accumulate_f32, f32x16, f32x8, f32x4, |a, &b| a + b);
+float_product!(f32, accumulate_f32, |a, &b| a + b);
 // Match Highway's AddScalar, which does the final bias addition in f32.
-float_product!(f64, accumulate_f64, f64x8, f64x4, f64x2, |a, &b| f64::from(
-    a as f32 + b as f32
-));
+float_product!(f64, accumulate_f64, |a, &b| f64::from(a as f32 + b as f32));
 
 #[cfg(feature = "half")]
 product!(f16, dot::F16, dot::F16, dot::F16, |m, v, b, o| {
