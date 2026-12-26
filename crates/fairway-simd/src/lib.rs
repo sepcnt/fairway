@@ -17,6 +17,8 @@ pub mod x86;
 pub use x86::Avx512Bf16;
 
 #[cfg(target_arch = "aarch64")]
+pub mod neon;
+#[cfg(target_arch = "aarch64")]
 mod neon_bf16;
 #[cfg(target_arch = "aarch64")]
 pub use neon_bf16::NeonBf16;

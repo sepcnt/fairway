@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use super::arch::{_mm256_mask_loadu_epi32, _mm256_mask_storeu_epi32, _mm256_set1_epi32};
+use super::arch::{self, _mm256_mask_loadu_epi32, _mm256_mask_storeu_epi32, _mm256_set1_epi32};
 
-use fearless_simd::{Avx512, i32x8, prelude::*};
+use fearless_simd::{Avx512, i32x8, prelude::*, u8x64};
 
 #[inline(always)]
 fn prefix_mask(len: usize) -> u8 {
@@ -38,6 +38,31 @@ pub fn store_i32x8_prefix(s: Avx512, values: i32x8<Avx512>, destination: &mut [i
     store(s, values, destination);
 }
 
+const fn byte_mask(n: usize) -> u64 {
+    assert!(n <= 64);
+    ((1u128 << n) - 1) as u64
+}
+
+fearless_simd::kernel!(
+    /// Write only the first N bytes of a register.
+    #[inline(always)]
+    pub fn store_u8x64_prefix<const N: usize>(_s: Avx512, bytes: u8x64<Avx512>, out: &mut [u8; N]) {
+        let mask = const { byte_mask(N) };
+        // SAFETY: only the N bytes of the exclusive array are enabled.
+        unsafe { arch::_mm512_mask_storeu_epi8(out.as_mut_ptr().cast(), mask, bytes.into()) }
+    }
+);
+
+fearless_simd::kernel!(
+    /// Load the first N bytes, filling the remaining lanes with zero.
+    #[inline(always)]
+    pub fn load_u8x64_prefix<const N: usize>(s: Avx512, src: &[u8; N]) -> u8x64<Avx512> {
+        let mask = const { byte_mask(N) };
+        // SAFETY: the mask selects exactly the N readable bytes of src.
+        unsafe { arch::_mm512_maskz_loadu_epi8(mask, src.as_ptr().cast()) }.simd_into(s)
+    }
+);
+
 #[cfg(test)]
 #[test]
 fn partial_words_respect_slice_boundaries() {
@@ -56,5 +81,27 @@ fn partial_words_respect_slice_boundaries() {
         let mut expected = [-2; 11];
         expected[1..1 + len].copy_from_slice(&words[..len]);
         assert_eq!(out, expected);
+    }
+}
+
+#[test]
+fn byte_prefixes_leave_inactive_lanes_alone() {
+    fn check<const N: usize>(s: Avx512) {
+        let bytes = core::array::from_fn::<_, 66, _>(|i| i as u8 + 1);
+        let block = load_u8x64_prefix(s, bytes[1..].first_chunk::<N>().unwrap());
+        assert_eq!(&block.as_slice()[..N], &bytes[1..1 + N]);
+        assert!(block.as_slice()[N..].iter().all(|&b| b == 0));
+        let mut dst = [0xff; 66];
+        store_u8x64_prefix(s, block, dst[1..].first_chunk_mut::<N>().unwrap());
+        assert_eq!(dst[0], 0xff);
+        assert_eq!(&dst[1..1 + N], &bytes[1..1 + N]);
+        assert!(dst[1 + N..].iter().all(|&b| b == 0xff));
+    }
+    if let Some(s) = fearless_simd::Level::new().as_avx512() {
+        check::<0>(s);
+        check::<1>(s);
+        check::<48>(s);
+        check::<63>(s);
+        check::<64>(s);
     }
 }
