@@ -111,6 +111,22 @@ fn inner_products_use_the_common_prefix_and_wrap_integers() {
 }
 
 #[test]
+fn overlapping_dot_tails_do_not_multiply_infinity_by_zero() {
+    for i in 1..16 {
+        let mut a = [1.0f32; 17];
+        a[i] = f32::INFINITY;
+        let b = [1.0; 17];
+        assert_eq!(dot::f32(&a, &b), f32::INFINITY);
+        assert_eq!(dot::f32(&b, &a), f32::INFINITY);
+
+        let a = a.map(f64::from);
+        let b = b.map(f64::from);
+        assert_eq!(dot::f64(&a, &b), f64::INFINITY);
+        assert_eq!(dot::f64(&b, &a), f64::INFINITY);
+    }
+}
+
+#[test]
 fn dot_and_matvec_cover_partial_and_empty_rows() {
     use fairway::matvec;
     let data = core::array::from_fn::<_, { 3 * 129 }, _>(|i| (i % 37) as f32 - 11.0);

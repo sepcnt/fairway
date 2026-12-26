@@ -36,77 +36,86 @@ macro_rules! dot_dispatch {
     };
 }
 
-// Four independent sums hide multiply-add latency. Process up to three
-// remaining vectors before falling back to a strictly shorter scalar tail.
+// Four independent sums hide multiply-add latency. If a full packet
+// fits, the final partial packet also fits by ending it at the same
+// boundary as the common prefix.
 macro_rules! dot_kernel {
-    ($vis:vis $name:ident, $t:ty, $lanes:ident,
-        $zero:expr, $mac:expr, $tail:expr) => {
+    ($(#[$doc:meta])* $name:ident, $vis:vis $kernel:ident, $lanes:ident, $indices:ident,
+        $mac:expr, $scalar:expr) => {
+        dot_dispatch!($(#[$doc])* $name, $kernel, $name => $name, $scalar);
+
         #[inline(always)]
-        $vis fn $name<S: Simd>(s: S, a: &[$t], b: &[$t]) -> $t {
+        $vis fn $kernel<S: Simd>(s: S, a: &[$name], b: &[$name]) -> $name {
             let lanes = S::$lanes::LEN;
-            let mut sums = [S::$lanes::splat(s, $zero); 4];
-            let mut aa = a.chunks_exact(4 * lanes);
-            let mut bb = b.chunks_exact(4 * lanes);
-            for (a, b) in aa.by_ref().zip(bb.by_ref()) {
+            if a.len() < lanes {
+                return ($scalar)(a, b);
+            }
+            let zero = S::$lanes::splat(s, 0 as $name);
+            let load = |x: &[$name]| S::$lanes::from_slice(s, &x[..lanes]);
+            let mut sums = [zero; 4];
+            let (mut x, mut y) = (a, b);
+            while x.len() >= 4 * lanes {
                 for (i, sum) in sums.iter_mut().enumerate() {
-                    let row = i * lanes..(i + 1) * lanes;
-                    let x = S::$lanes::from_slice(s, &a[row.clone()]);
-                    let y = S::$lanes::from_slice(s, &b[row]);
-                    *sum = ($mac)(x, y, *sum);
+                    let offset = i * lanes;
+                    *sum = ($mac)(load(&x[offset..]), load(&y[offset..]), *sum);
                 }
+                x = &x[4 * lanes..];
+                y = &y[4 * lanes..];
             }
-            let [mut x, y, z, w] = sums;
-            let mut aa = aa.remainder().chunks_exact(lanes);
-            let mut bb = bb.remainder().chunks_exact(lanes);
-            for (a, b) in aa.by_ref().zip(bb.by_ref()) {
-                x = ($mac)(S::$lanes::from_slice(s, a), S::$lanes::from_slice(s, b), x);
+            // At most three complete vectors are left.
+            for _ in 0..3 {
+                if x.len() < lanes {
+                    break;
+                }
+                sums[0] = ($mac)(load(x), load(y), sums[0]);
+                x = &x[lanes..];
+                y = &y[lanes..];
             }
-            ($tail)(((x + y) + (z + w)).reduce_sum(), aa.remainder(), bb.remainder())
+            if !x.is_empty() {
+                // Mask both factors: 0 * infinity would otherwise introduce
+                // a NaN from an already counted lane.
+                let start = a.len() - lanes;
+                let skip = S::$indices::splat(s, (lanes - x.len()) as _);
+                let keep = S::$indices::from_fn(s, |i| i as _).simd_ge(skip);
+                let u = keep.select(load(&a[start..]), zero);
+                let v = keep.select(load(&b[start..]), zero);
+                sums[1] = ($mac)(u, v, sums[1]);
+            }
+            let [a, b, c, d] = sums;
+            ((a + b) + (c + d)).reduce_sum()
         }
     };
 }
 
 macro_rules! float_dot {
-    ($name:ident, $kernel:ident, $packet:ident) => {
-        dot_dispatch!(
-            #[doc = concat!("Inner product over the common prefix of two `", stringify!($name), "` slices.")]
-            $name, $kernel, $name => $name,
-            |a: &[$name], b: &[$name]| a.iter().zip(b).map(|(&x, &y)| x * y).sum()
-        );
+    ($name:ident, $kernel:ident, $packet:ident, $indices:ident) => {
         dot_kernel!(
-            pub(crate) $kernel, $name, $packet, 0.0,
+            #[doc = concat!("Inner product over the common prefix of two `", stringify!($name), "` slices.")]
+            #[doc = "The reduction order and rounding depend on the SIMD width."]
+            $name, pub(crate) $kernel, $packet, $indices,
             |x: S::$packet, y, acc| x.mul_add(y, acc),
-            |sum, a: &[$name], b: &[$name]| {
-                sum + a.iter().zip(b).map(|(&x, &y)| x * y).sum::<$name>()
-            }
+            |a: &[$name], b: &[$name]| a.iter().zip(b).fold(0.0, |sum, (&x, &y)| sum + x * y)
         );
     };
 }
 
-float_dot!(f32, accumulate_f32, f32s);
-float_dot!(f64, accumulate_f64, f64s);
-dot_dispatch!(
-    /// Inner product over the common prefix of two `i32` slices, wrapping in 32 bits.
-    i32, accumulate_i32, i32 => i32, i32_scalar
-);
+float_dot!(f32, accumulate_f32, f32s, i32s);
+float_dot!(f64, accumulate_f64, f64s, i64s);
 dot_kernel!(
-    accumulate_i32,
+    /// Inner product over the common prefix of two `i32` slices, wrapping in 32 bits.
     i32,
+    accumulate_i32,
     i32s,
-    0,
+    i32s,
     |x: S::i32s, y, acc| x * y + acc,
-    accumulate_i32_scalar
+    i32_scalar
 );
 
 /// Scalar inner product with wrapping multiplication and accumulation.
 pub fn i32_scalar(a: &[i32], b: &[i32]) -> i32 {
-    accumulate_i32_scalar(0, a, b)
-}
-
-fn accumulate_i32_scalar(sum: i32, a: &[i32], b: &[i32]) -> i32 {
     a.iter()
         .zip(b)
-        .fold(sum, |acc, (&x, &y)| acc.wrapping_add(x.wrapping_mul(y)))
+        .fold(0i32, |acc, (&x, &y)| acc.wrapping_add(x.wrapping_mul(y)))
 }
 
 /// Byte inner product with a widened accumulator wrapping in 32 bits.
