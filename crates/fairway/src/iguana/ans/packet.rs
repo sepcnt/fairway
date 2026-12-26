@@ -86,6 +86,36 @@ impl Lookup<'_> {
     }
 }
 
+// Four lanes fit a two-vector byte shuffle. Unchanged lanes read
+// their own state; others combine its low half and the next LE word.
+type Controls = [[[u8; 4]; 4]; 16];
+
+const fn renorm_controls(reverse: bool) -> Controls {
+    let mut table = [[[0; 4]; 4]; 16];
+    let mut mask = 0;
+    while mask < 16 {
+        let mut used = 0;
+        let mut lane = 0;
+        while lane < 4 {
+            let i = 4 * lane as u8;
+            table[mask][lane] = if mask & (1 << lane) == 0 {
+                [i, i + 1, i + 2, i + 3]
+            } else {
+                let word = 16 + if reverse { 6 - used } else { used };
+                used += 2;
+                if cfg!(target_endian = "little") {
+                    [word, word + 1, i, i + 1]
+                } else {
+                    [i + 2, i + 3, word + 1, word]
+                }
+            };
+            lane += 1;
+        }
+        mask += 1;
+    }
+    table
+}
+
 #[inline(always)]
 fn renorm<S: Simd>(
     s: S,
@@ -101,11 +131,6 @@ fn renorm<S: Simd>(
     } else {
         &words[..width * 2]
     };
-    let pairs = bytes.as_chunks::<2>().0;
-    let values = S::u32s::from_fn(s, |i| {
-        let i = if reverse { width - 1 - i } else { i };
-        u32::from(u16::from_le_bytes(pairs[i]))
-    });
     let bits = mask.to_bitmask();
     let advance = if width == 4 {
         // Twice the population count of a four-lane mask, in bytes.
@@ -119,6 +144,23 @@ fn renorm<S: Simd>(
     } else {
         &words[advance..]
     };
+    if width == 4 {
+        const MERGE: [Controls; 2] = [renorm_controls(false), renorm_controls(true)];
+        let indices = &MERGE[reverse as usize][bits as usize & 15];
+        let mut window = [0; 16];
+        window[..8].copy_from_slice(bytes);
+        let data = S::u8s::from_slice(s, &window);
+        let control = S::u8s::from_slice(s, indices.as_flattened());
+        return next
+            .bitcast::<S::u8s>()
+            .concat_swizzle_dyn(data, control)
+            .bitcast();
+    }
+    let pairs = bytes.as_chunks::<2>().0;
+    let values = S::u32s::from_fn(s, |i| {
+        let i = if reverse { width - 1 - i } else { i };
+        u32::from(u16::from_le_bytes(pairs[i]))
+    });
     if width == 16 {
         // The gather needs only the low SCALE bits. Expanded words already
         // contain those bits, so the next gather need not wait for the
@@ -189,4 +231,46 @@ pub(super) fn decode<S: fairway_simd::Native, const N: usize, const W: usize>(
             decode_remaining(entry, &mut initial, words, &mut output[consumed..])
         },
     )
+}
+
+#[test]
+fn renorm_tracks_both_word_cursors() {
+    fn check<S: Simd>(s: S) {
+        let input = core::array::from_fn::<_, 36, _>(|i| (i + 1) as u8);
+        for reverse in [false, true] {
+            for mask in 0..16 {
+                let states = S::u32s::from_fn(s, |lane| {
+                    let lo = 0xab10 + lane as u32;
+                    if mask & (1 << (lane % 4)) == 0 {
+                        lo | 0x1234_0000
+                    } else {
+                        lo
+                    }
+                });
+                let mut words = input.as_slice();
+                let mut index = states;
+                let decoded = renorm(s, states, &mut index, &mut words, reverse);
+                let mut rest = input.as_slice();
+                for (&state, &actual) in states.as_slice().iter().zip(decoded.as_slice()) {
+                    if state >= MIN_STATE {
+                        assert_eq!(actual, state);
+                        continue;
+                    }
+                    let word;
+                    if reverse {
+                        (rest, word) = rest.split_last_chunk::<2>().unwrap();
+                    } else {
+                        (word, rest) = rest.split_first_chunk::<2>().unwrap();
+                    }
+                    assert_eq!(
+                        actual,
+                        (state << RENORM_BITS) | u32::from(u16::from_le_bytes(*word))
+                    );
+                }
+                assert_eq!(words, rest);
+            }
+        }
+    }
+    // Exercise 128-bit packets even on hosts with a wider runtime tier.
+    fearless_simd::dispatch!(fearless_simd::Level::baseline(), s => check(s));
 }
