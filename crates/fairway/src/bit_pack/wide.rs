@@ -1,13 +1,13 @@
 //! Pack32 and Pack64: fields can cross a word boundary.
 use super::{
     Packing,
-    word::{Word, load_row, store_row},
+    word::{Word, block_pairs, load_row, store_row},
 };
 use crate::algo::CopyOutput;
 use fairytile::VerticalBits;
 use fearless_simd::prelude::*;
 macro_rules! wide_api {
-    ($ty:ty, $pack:ident, $unpack:ident, $packs:ident, $unpacks:ident) => {
+    ($ty:ty, $batch:ident, $pack:ident, $unpack:ident, $packs:ident, $unpacks:ident) => {
         /// Pack one wide block of BITS-bit fields.
         ///
         /// Source rows equal the word width; the destination receives BITS
@@ -41,7 +41,7 @@ macro_rules! wide_api {
             blocks: usize,
             packing: Packing<$ty>,
         ) -> Option<()> {
-            wide::<BITS, false, _, _>(input, output, lanes, blocks, packing)
+            $batch::<BITS, false>(input, output, lanes, blocks, packing)
         }
 
         /// Unpack consecutive independent wide blocks in order.
@@ -53,101 +53,79 @@ macro_rules! wide_api {
             blocks: usize,
             packing: Packing<$ty>,
         ) -> Option<()> {
-            wide::<BITS, true, _, _>(input, output, lanes, blocks, packing)
+            $batch::<BITS, true>(input, output, lanes, blocks, packing)
+        }
+
+        #[inline(always)]
+        fn $batch<const BITS: usize, const INVERSE: bool>(
+            input: &[$ty],
+            output: &mut [impl CopyOutput<$ty>],
+            lanes: usize,
+            blocks: usize,
+            packing: Packing<$ty>,
+        ) -> Option<()> {
+            let plan = (const { VerticalBits::new(<$ty>::WIDTH, BITS) })?;
+            if blocks == 0 || lanes == 0 {
+                return Some(());
+            }
+            if BITS == <$ty>::WIDTH && matches!(packing, Packing::Fixed) {
+                let elements = lanes.checked_mul(BITS)?.checked_mul(blocks)?;
+                return crate::algo::copy(input.get(..elements)?, output);
+            }
+            macro_rules! run {
+                () => {
+                    wide_scalar::<INVERSE, _, _>(input, output, lanes, blocks, packing, plan)
+                };
+                ($token:ident, $backend:ident, $row:ident) => {{
+                    fearless_simd::kernel!(
+                        #[inline(always)]
+                        fn run<const BITS: usize, const INVERSE: bool, const DELTA: bool>(
+                            s: $backend,
+                            input: &[$ty],
+                            output: &mut [impl CopyOutput<$ty>],
+                            blocks: usize,
+                            reference: $ty,
+                        ) -> Option<()> {
+                            type Row = <$ty as Word>::$row<fearless_simd::$backend>;
+                            for (a, b) in
+                                block_pairs(input, output, Row::LEN, blocks, BITS, INVERSE)?
+                            {
+                                wide_rows::<BITS, INVERSE, DELTA, _, _, Row, _>(s, a, b, reference);
+                            }
+                            Some(())
+                        }
+                    );
+                    match packing {
+                        Packing::Fixed => {
+                            run::<BITS, INVERSE, false>($token, input, output, blocks, 0)
+                        }
+                        Packing::FrameOfReference(value) => {
+                            run::<BITS, INVERSE, true>($token, input, output, blocks, value)
+                        }
+                    }
+                }};
+            }
+            dispatch_rows!($ty, lanes, run)
         }
     };
 }
 
-wide_api!(u32, pack32, unpack32, pack32_blocks, unpack32_blocks);
-wide_api!(u64, pack64, unpack64, pack64_blocks, unpack64_blocks);
-
-trait WideWord: Word + SimdIntElement {
-    type Vector<S: Simd>: SimdInt<S, Element = Self>;
-}
-impl WideWord for u32 {
-    type Vector<S: Simd> = S::u32s;
-}
-impl WideWord for u64 {
-    type Vector<S: Simd> = S::u64s;
-}
-
-#[inline]
-fn wide<const BITS: usize, const INVERSE: bool, T: WideWord, O: CopyOutput<T>>(
-    input: &[T],
-    output: &mut [O],
-    lanes: usize,
-    blocks: usize,
-    packing: Packing<T>,
-) -> Option<()> {
-    let plan = (const { VerticalBits::new(T::WIDTH, BITS) })?;
-    if blocks == 0 || lanes == 0 {
-        return Some(());
-    }
-    if BITS == T::WIDTH && matches!(packing, Packing::Fixed) {
-        // A full-width fixed block has the same layout on both sides.
-        let elements = T::WIDTH.checked_mul(lanes)?.checked_mul(blocks)?;
-        return crate::algo::copy(input.get(..elements)?, output);
-    }
-    fairytile::select_simd!(
-        s,
-        simd => {
-            if lanes == vector_len(s, input) {
-                match packing {
-                    Packing::Fixed => wide_native::<BITS, INVERSE, false, _, _, _>(
-                        s, input, output, blocks, T::default(),
-                    ),
-                    Packing::FrameOfReference(value) => wide_native::<BITS, INVERSE, true, _, _, _>(
-                        s, input, output, blocks, value,
-                    ),
-                }
-            } else {
-                wide_scalar::<INVERSE, _, _>(input, output, lanes, blocks, packing, plan)
-            }
-        },
-        scalar => wide_scalar::<INVERSE, _, _>(input, output, lanes, blocks, packing, plan),
-    )
-}
-
-#[inline(always)]
-fn vector_len<S: Simd, T: WideWord>(_: S, _: &[T]) -> usize {
-    T::Vector::<S>::LEN
-}
-
-#[inline(always)]
-fn wide_native<
-    const BITS: usize,
-    const INVERSE: bool,
-    const DELTA: bool,
-    S: Simd,
-    T: WideWord,
-    O: CopyOutput<T>,
->(
-    s: S,
-    input: &[T],
-    output: &mut [O],
-    blocks: usize,
-    reference: T,
-) -> Option<()> {
-    s.vectorize(
-        #[inline(always)]
-        || {
-            let (read, write) = if INVERSE {
-                (BITS, T::WIDTH)
-            } else {
-                (T::WIDTH, BITS)
-            };
-            let lane_count = T::Vector::<S>::LEN;
-            let read = read * lane_count;
-            let write = write * lane_count;
-            let input = input.get(..read.checked_mul(blocks)?)?;
-            let output = output.get_mut(..write.checked_mul(blocks)?)?;
-            for (a, b) in input.chunks_exact(read).zip(output.chunks_exact_mut(write)) {
-                wide_rows::<BITS, INVERSE, DELTA, _, _, _>(s, a, b, reference);
-            }
-            Some(())
-        },
-    )
-}
+wide_api!(
+    u32,
+    blocks32,
+    pack32,
+    unpack32,
+    pack32_blocks,
+    unpack32_blocks
+);
+wide_api!(
+    u64,
+    blocks64,
+    pack64,
+    unpack64,
+    pack64_blocks,
+    unpack64_blocks
+);
 
 #[inline(always)]
 fn wide_rows<
@@ -155,7 +133,8 @@ fn wide_rows<
     const INVERSE: bool,
     const DELTA: bool,
     S: Simd,
-    T: WideWord,
+    T: Word,
+    V: SimdInt<S, Element = T>,
     O: CopyOutput<T>,
 >(
     s: S,
@@ -163,14 +142,14 @@ fn wide_rows<
     output: &mut [O],
     reference: T,
 ) {
-    let load = |row| load_row::<S, T::Vector<S>>(s, input, row);
-    let mut store = |row, value| store_row::<S, T::Vector<S>, O>(output, row, value);
-    let reference = T::Vector::<S>::splat(s, reference);
-    let mask = T::Vector::<S>::splat(s, T::ONES >> (T::WIDTH - BITS) as u32);
+    let load = |row| load_row::<S, V>(s, input, row);
+    let mut store = |row, value| store_row::<S, V, O>(output, row, value);
+    let reference = V::splat(s, reference);
+    let mask = V::splat(s, T::ONES >> (T::WIDTH - BITS) as u32);
     let mut word = if INVERSE {
         load(0)
     } else {
-        T::Vector::<S>::splat(s, T::default())
+        V::splat(s, T::default())
     };
     macro_rules! field {
         ($row:literal) => {
@@ -196,7 +175,7 @@ fn wide_rows<
                         word = if field.crosses_word {
                             raw >> (T::WIDTH as u32 - field.offset)
                         } else {
-                            T::Vector::<S>::splat(s, T::default())
+                            V::splat(s, T::default())
                         };
                     }
                 }
@@ -219,21 +198,12 @@ fn wide_scalar<const INVERSE: bool, T: Word, O: CopyOutput<T>>(
     plan: VerticalBits,
 ) -> Option<()> {
     let bits = plan.field_bits();
-    let (read, write) = if INVERSE {
-        (bits, T::WIDTH)
-    } else {
-        (T::WIDTH, bits)
-    };
-    let read = read.checked_mul(lanes)?;
-    let write = write.checked_mul(lanes)?;
-    let input = input.get(..read.checked_mul(blocks)?)?;
-    let output = output.get_mut(..write.checked_mul(blocks)?)?;
     let reference = match packing {
         Packing::Fixed => T::default(),
         Packing::FrameOfReference(value) => value,
     };
     let mask = T::ONES >> (T::WIDTH - bits) as u32;
-    for (a, b) in input.chunks_exact(read).zip(output.chunks_exact_mut(write)) {
+    for (a, b) in block_pairs(input, output, lanes, blocks, bits, INVERSE)? {
         if INVERSE {
             unpack_scalar(a, b, lanes, reference, mask, plan);
         } else {
@@ -256,7 +226,7 @@ fn pack_scalar<T: Word>(
         for row in 0..T::WIDTH {
             let field = plan.field(row).unwrap();
             let raw = input[row * lanes + lane].wrapping_sub(reference);
-            word = word | (raw << field.offset);
+            word |= raw << field.offset;
             if field.offset as usize + bits >= T::WIDTH {
                 output[field.row * lanes + lane].store(word);
                 word = if field.crosses_word {
@@ -284,7 +254,7 @@ fn unpack_scalar<T: Word>(
         for lane in 0..lanes {
             let mut raw = input[packed + lane] >> field.offset;
             if field.crosses_word {
-                raw = raw | (input[packed + lanes + lane] << (T::WIDTH as u32 - field.offset));
+                raw |= input[packed + lanes + lane] << (T::WIDTH as u32 - field.offset);
             }
             output[row * lanes + lane].store((raw & mask).wrapping_add(reference));
         }

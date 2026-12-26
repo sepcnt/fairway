@@ -1,6 +1,32 @@
 //! Vertically bit-packed integer blocks (Highway contrib/bit_pack).
 //!
 //! The [`CopyOutput`](crate::algo::CopyOutput) contract supports initialized or uninitialized output.
+
+// Select the wire-format row independently of the CPU. Short rows keep
+// the host ISA. Limit each row to a single native packet: expanding a
+// wide layout into several registers bloats the native kernel on NEON.
+macro_rules! dispatch_rows {
+    ($ty:ty, $lanes:expr, $run:ident) => {
+        fairytile::select_simd!(
+            s,
+            avx512 => dispatch_rows!(@on $ty, $lanes, $run, s, Avx512),
+            avx2 => dispatch_rows!(@on $ty, $lanes, $run, s, Avx2),
+            neon => dispatch_rows!(@on $ty, $lanes, $run, s, Neon),
+            wasm => dispatch_rows!(@on $ty, $lanes, $run, s, WasmSimd128),
+            scalar => $run!(),
+        )
+    };
+    (@on $ty:ty, $lanes:expr, $run:ident, $s:ident, $backend:ident) => {{
+        let native = <fearless_simd::$backend as fearless_simd::Simd>::u8s::LEN;
+        match $lanes.checked_mul(size_of::<$ty>())? {
+            16 => $run!($s, $backend, V128),
+            32 if native >= 32 => $run!($s, $backend, V256),
+            64 if native >= 64 => $run!($s, $backend, V512),
+            _ => $run!(),
+        }
+    }};
+}
+
 mod narrow;
 mod wide;
 mod word;
