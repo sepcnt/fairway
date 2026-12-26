@@ -38,19 +38,19 @@ macro_rules! walk {
     (@ prev, $tree:ident, $sum:ident) => {$sum=$tree.iter().previous($sum, |a,(k,v)|a+(k as u64+v as u64))};
     (@ caller, $tree:ident, $sum:ident) => {$sum=$tree.iter().caller($sum, |a,(k,v)|a+(k as u64+v as u64))};
     (@ oldtarget, $tree:ident, $sum:ident) => {$sum=$tree.iter().oldtarget($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ nextleaf, $tree:ident, $sum:ident) => {$sum=$tree.iter().nextleaf($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ two, $tree:ident, $sum:ident) => {$sum=$tree.iter().two($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ four, $tree:ident, $sum:ident) => {$sum=$tree.iter().four($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ alltwo, $tree:ident, $sum:ident) => {$sum=$tree.iter().alltwo($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ allfour, $tree:ident, $sum:ident) => {$sum=$tree.iter().allfour($sum, |a,(k,v)|a+(k as u64+v as u64))};
+    (@ full, $tree:ident, $sum:ident) => {$sum=$tree.iter().full($sum, |a,(k,v)|a+(k as u64+v as u64))};
+    (@ first, $tree:ident, $sum:ident) => {$sum=$tree.iter().first($sum, |a,(k,v)|a+(k as u64+v as u64))};
+    (@ half, $tree:ident, $sum:ident) => {$sum=$tree.iter().half($sum, |a,(k,v)|a+(k as u64+v as u64))};
+    (@ quart, $tree:ident, $sum:ident) => {$sum=$tree.iter().quart($sum, |a,(k,v)|a+(k as u64+v as u64))};
+    (@ allvisit, $tree:ident, $sum:ident) => {$tree.iter().full((), |(),(k,v)|$sum+=k as u64+v as u64)};
     (@ visit, $tree:ident, $sum:ident) => {$tree.iter().for_each(|(k,v)|$sum+=k as u64+v as u64)};
     (@ full, $tree:ident, $sum:ident) => {fairytile::select_simd!(s, simd=>s.vectorize(#[inline(always)] || {walk!(@ next,$tree,$sum);}), scalar=>{walk!(@ next,$tree,$sum);})};
 }
 
-time("walk",n,&[walk!(tree_map,fold),walk!(tree_map,prev),walk!(tree_map,visit),walk!(tree_map,nextleaf),walk!(tree_map,two),walk!(tree_map,four),walk!(tree_map,alltwo),walk!(tree_map,allfour)],n*passes);
+time("walk",n,&[walk!(tree_map,fold),walk!(tree_map,prev),walk!(tree_map,visit),walk!(tree_map,first),walk!(tree_map,full),walk!(tree_map,half),walk!(tree_map,quart),walk!(tree_map,allvisit)],n*passes);
 let narrow:Vec<u32>=keys.iter().map(|&v|v as u32).collect();
 let vs:Vec<u64>=values.iter().map(|&v|v as u64).collect();
 let nm=tree::BTreeMap::build_columns(&narrow,&vs,1.0);
-time("u64",n,&[walk!(nm,fold),walk!(nm,prev),walk!(nm,visit),walk!(nm,nextleaf),walk!(nm,two),walk!(nm,four),walk!(nm,alltwo),walk!(nm,allfour)],n*passes);
+time("u64",n,&[walk!(nm,fold),walk!(nm,prev),walk!(nm,visit),walk!(nm,first),walk!(nm,full),walk!(nm,half),walk!(nm,quart),walk!(nm,allvisit)],n*passes);
     }
 }
