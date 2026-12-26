@@ -45,10 +45,17 @@ macro_rules! dot_kernel {
         dot_dispatch!($(#[$doc])* $name, $kernel, $name => $name, $scalar);
 
         #[inline(always)]
-        $vis fn $kernel<S: Simd>(s: S, a: &[$name], b: &[$name]) -> $name {
+        $vis fn $kernel<S: fairway_simd::Native>(s: S, a: &[$name], b: &[$name]) -> $name {
             let lanes = S::$lanes::LEN;
             if a.len() < lanes {
-                return ($scalar)(a, b);
+                // Double precision has too few lanes to amortize a masked load.
+                if size_of::<$name>() == 8 {
+                    return ($scalar)(a, b);
+                }
+                let load = |v: &[$name]| {
+                    s.load_i32_prefix(bytemuck::cast_slice(v)).bitcast::<S::$lanes>()
+                };
+                return (load(a) * load(b)).reduce_sum();
             }
             let zero = S::$lanes::splat(s, 0 as $name);
             let load = |x: &[$name]| S::$lanes::from_slice(s, &x[..lanes]);
