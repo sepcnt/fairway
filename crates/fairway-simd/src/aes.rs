@@ -172,6 +172,13 @@ impl AesPairBlock {
         // SAFETY: the two contiguous arrays and the register are both 32 bytes.
         Self(unsafe { core::mem::transmute::<[[u8; 16]; 2], arch::__m256i>([*lo, *hi]) })
     }
+
+    /// Extract both blocks in the same order as [`Self::from_halves`].
+    #[inline(always)]
+    pub fn halves(self) -> [[u8; 16]; 2] {
+        // SAFETY: both representations are 32 bytes and permit any bit pattern.
+        unsafe { core::mem::transmute::<arch::__m256i, [[u8; 16]; 2]>(self.0) }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]

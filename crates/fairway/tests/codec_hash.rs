@@ -62,14 +62,21 @@ fn streaming_hash_preserves_delayed_words_across_tiles() {
         let expected = reference.finalize(&key, nonce, &[]);
         assert_eq!(key.hash(nonce, data), expected);
 
-        // Reuse a complete prefix so only the last step and padding
-        // remain in the streaming reference at the one-shot threshold.
-        let (prefix, tail) = data.split_at(1 << 20);
-        let mut aligned = key.state();
-        aligned.update(prefix);
-        for n in [0, 1, 64 * S - 1, 64 * S, 128 * S + 3] {
-            let expected = aligned.finalize(&key, nonce, &tail[..n]);
-            assert_eq!(key.hash(nonce, &data[..prefix.len() + n]), expected);
+        // Strided AES starts tiling at 64 or 256 KiB. A single stripe
+        // changes its wide loop at 1 MiB. Cover both ends of the last step.
+        let boundaries: &[usize] = if S == 2 {
+            &[1 << 16, 1 << 18]
+        } else {
+            &[1 << 20]
+        };
+        for &len in boundaries {
+            let (prefix, tail) = data.split_at(len);
+            let mut aligned = key.state();
+            aligned.update(prefix);
+            for n in [0, 1, 64 * S - 1, 64 * S, 128 * S + 3] {
+                let expected = aligned.finalize(&key, nonce, &tail[..n]);
+                assert_eq!(key.hash(nonce, &data[..len + n]), expected);
+            }
         }
 
         let mut state = key.state();
