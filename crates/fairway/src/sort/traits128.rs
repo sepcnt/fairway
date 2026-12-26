@@ -87,14 +87,23 @@ const fn join(lo: u64, hi: u64) -> u128 {
     ((hi as u128) << 64) | lo as u128
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_endian = "little")]
 pub(super) fn sort_shared_prefix(keys: &mut [u128], sort: impl FnOnce(&mut [i64]) -> bool) -> bool {
-    if keys.len() < 128 {
+    if keys.len() <= 16 {
         return false;
     }
-    let fairytile::dispatch::Tier::Avx2(s) = fairytile::dispatch::Tier::best() else {
-        return false;
-    };
+    fairytile::select_simd!(
+        s,
+        avx512 => { let _ = s; false },
+        avx2 => keys.len() > 32 && compact(s, keys, sort),
+        portable => compact(s, keys, sort),
+        scalar => false,
+    )
+}
+
+#[cfg(target_endian = "little")]
+#[inline(always)]
+fn compact<S: Simd>(s: S, keys: &mut [u128], sort: impl FnOnce(&mut [i64]) -> bool) -> bool {
     use fearless_simd::u32x8;
 
     // Four records are sixteen alternating low/high dwords. Keep only
@@ -119,7 +128,7 @@ pub(super) fn order_key_value128<const SELECT: bool>(
         // Borrow the packed view once, before entering the record driver.
         <[u128]>::mut_from_bytes(keys.as_mut_bytes()).expect("fixed 16-byte key/value layout")
     };
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_endian = "little")]
     if !SELECT
         && sort_shared_prefix(keys, |words| {
             super::traits::lane64::vector_order::<32, false>(words, order, 0)
@@ -273,6 +282,23 @@ fn before<S: Simd, V: SimdInt<S, Element = u64>, const KEY_ONLY: bool, const DES
     a: V,
     b: V,
 ) -> V::Mask {
+    // One complete record fits a 128-bit vector. Compare it once, then
+    // use the same decision for both halves of the exchange.
+    if V::LEN == 2 && S::u64s::LEN == 2 {
+        let rank = |x: V| {
+            if KEY_ONLY {
+                u128::from(x[1])
+            } else {
+                join(x[0], x[1])
+            }
+        };
+        let take_a = if DESC {
+            rank(a) > rank(b)
+        } else {
+            rank(a) < rank(b)
+        };
+        return V::Mask::from_bitmask(a.token(), if take_a { 3 } else { 0 });
+    }
     let strict = if DESC { a.simd_gt(b) } else { a.simd_lt(b) };
     if V::LEN == 8 {
         // Form the lexicographic result in the odd bits before
@@ -426,23 +452,25 @@ fn tile<S: Simd, V: SimdInt<S, Element = u64>, R: Record, const ROWS: usize, con
     );
 }
 
+// A debug build otherwise reserves one stack slot per temporary in
+// every unrolled exchange. Only inline the primitives in release.
 struct Key128Lanes<S, const DESC: bool>(core::marker::PhantomData<S>);
 impl<S: Simd, V: SimdInt<S, Element = u64>, const DESC: bool> NetworkLanes<V>
     for Key128Lanes<S, DESC>
 {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn sort2(a: V, b: V) -> (V, V) {
         exchange::<S, V, DESC>(a, b)
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn reverse_keys<const XOR: usize>(row: V) -> V {
         mirror::<S, V, XOR>(row)
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn sort_pairs_reverse<const XOR: usize>(row: V) -> V {
         lane_pair::<S, V, XOR, DESC>(row)
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn sort_pairs_distance<const D: usize>(row: V) -> V {
         lane_pair::<S, V, D, DESC>(row)
     }
@@ -599,9 +627,17 @@ fn recurse_lanes<
     vqsort::recurse(
         keys,
         SELECT.then_some(rank),
-        8 * V::LEN,
+        // Keep single-record partitioning on narrow tiers, but allow
+        // two records per row before paying for a pivot and another split.
+        8 * V::LEN.max(4),
         #[inline(always)]
-        |xs| base_case::<S, V, R, DESC>(s, xs),
+        |xs| {
+            if V::LEN == 2 && xs.len() > 16 {
+                base_case::<S, fearless_simd::u64x4<S>, R, DESC>(s, xs);
+            } else {
+                base_case::<S, V, R, DESC>(s, xs);
+            }
+        },
         #[inline(always)]
         |xs, random| split_range::<S, V, R, BLOCK, KEY_ONLY, DESC>(s, xs, random, &pack),
         #[inline(always)]

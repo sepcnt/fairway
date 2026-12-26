@@ -191,7 +191,7 @@ impl Key for u128 {
     }
 
     fn vector_sort(keys: &mut [Self], order: Order) -> bool {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_endian = "little")]
         if traits128::sort_shared_prefix(keys, |words| lane64::direct_sort(words, order)) {
             return true;
         }

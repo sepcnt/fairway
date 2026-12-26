@@ -176,3 +176,51 @@ fn half_leaf_retains_nan_payloads_and_signed_zeros() {
         }
     }
 }
+
+#[test]
+fn record_sort_keeps_values_and_restores_partial_compaction() {
+    use fairway::sort::K64V64;
+    for n in [
+        9, 16, 17, 18, 19, 31, 32, 33, 63, 64, 65, 127, 128, 129, 257,
+    ] {
+        let mut input: Vec<u128> = (0..n)
+            .map(|i| {
+                let hi = 0xfe00_0000_0000_0000u64 | ((i * 7 % 11) << 28);
+                let lo = 0xa500_0000_0000_0000u64 | u64::from((i as u32).wrapping_mul(0x9e37_79b9));
+                (u128::from(hi) << 64) | u128::from(lo)
+            })
+            .collect();
+        for change in [0, 1 << 57, 1 << 127] {
+            *input.last_mut().unwrap() ^= change;
+            for order in [Order::Ascending, Order::Descending] {
+                let mut expected = input.clone();
+                expected.sort_unstable();
+                let mut pairs: Vec<_> = input
+                    .iter()
+                    .map(|&x| K64V64 {
+                        key: (x >> 64) as u64,
+                        value: x as u64,
+                    })
+                    .collect();
+                sort(&mut pairs, order);
+                assert!(pairs.windows(2).all(|p| match order {
+                    Order::Ascending => p[0].key <= p[1].key,
+                    Order::Descending => p[0].key >= p[1].key,
+                }));
+                let mut records: Vec<_> = pairs
+                    .iter()
+                    .map(|p| (u128::from(p.key) << 64) | u128::from(p.value))
+                    .collect();
+                records.sort_unstable();
+                assert_eq!(records, expected);
+                if order == Order::Descending {
+                    expected.reverse();
+                }
+                let mut words = input.clone();
+                sort(&mut words, order);
+                assert_eq!(words, expected);
+            }
+            *input.last_mut().unwrap() ^= change;
+        }
+    }
+}
