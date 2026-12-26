@@ -208,14 +208,28 @@ impl<const S: usize> Accumulator<S> {
 
     #[inline(always)]
     fn absorb_tile<A: Rounds>(&mut self, aes: A, input: &[u8]) {
+        // Select the common one- and two-unit updates once, not once
+        // per stripe. Longer tiles use the regular loop (N = 0).
+        if input.len() == 2 * Self::STEP_BYTES {
+            self.absorb_steps::<A, 2>(aes, input);
+        } else if S == 2 && input.len() == 4 * Self::STEP_BYTES {
+            self.absorb_steps::<A, 4>(aes, input);
+        } else {
+            self.absorb_steps::<A, 0>(aes, input);
+        }
+    }
+
+    #[inline(always)]
+    fn absorb_steps<A: Rounds, const N: usize>(&mut self, aes: A, input: &[u8]) {
         let data = input.as_chunks::<16>().0;
         for s in 0..S {
             let mut stripe = Self::stripe(aes, s, &self.words, Some(&self.delay));
-            if data.len() == 8 * S {
-                stripe.step(aes, Self::load_step(aes, s, data));
-                stripe.step(aes, Self::load_step(aes, s, &data[4 * S..]));
-            } else {
+            if N == 0 {
                 stripe.absorb::<A, S, false>(aes, s, data);
+            } else {
+                for i in 0..N {
+                    stripe.step(aes, Self::load_step(aes, s, &data[i * 4 * S..]));
+                }
             }
             for (row, word) in self.words.iter_mut().zip(stripe.words) {
                 row[s] = aes.bytes(word);
