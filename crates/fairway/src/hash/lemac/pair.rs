@@ -6,6 +6,33 @@ use fairway_simd::{AesPair, AesPairBlock};
 
 const STEP: usize = Accumulator::<2>::STEP_BYTES;
 
+fearless_simd::kernel!(
+    #[inline(always)]
+    pub(super) fn absorb_wide<const S: usize>(s: Avx512, state: &mut Accumulator<S>, input: &[u8]) {
+        state.absorb_pair::<true>(s.into(), input);
+    }
+);
+
+fearless_simd::kernel!(
+    #[inline(always)]
+    pub(super) fn hash_wide<const S: usize, const F: bool>(
+        s: Avx512,
+        key: &LeMacKey<S, F>,
+        prefix: Option<&Accumulator<S>>,
+        nonce: Block,
+        input: &[u8],
+    ) -> Block {
+        let aes = fairway_simd::Aes::from(s);
+        if S == 2 {
+            key.hash_pair::<true>(aes, s.into(), prefix, nonce, input)
+        } else {
+            let words = prefix.map_or(&key.init, |p| &p.words);
+            let delay = prefix.map(|p| &p.delay);
+            Accumulator::finish::<_, F, true>(aes, key, words, delay, nonce, input)
+        }
+    }
+);
+
 impl<const S: usize, const F: bool> LeMacKey<S, F> {
     #[inline(always)]
     pub(super) fn hash_pair<const WIDE: bool>(

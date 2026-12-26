@@ -46,6 +46,7 @@ fn fragmented_updates_preserve_an_unfinished_unit() {
         }
     }
     check(LeMacKey::<1>::new([7; 16]));
+    check(LeMacKey::<1, true>::public());
     check(LeMacKey::<2>::new([7; 16]));
     check(LeMacKey::<2, true>::public());
 }

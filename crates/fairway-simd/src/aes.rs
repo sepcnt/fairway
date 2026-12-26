@@ -9,6 +9,14 @@ use core::arch::x86_64 as arch;
 #[derive(Clone, Copy, Debug)]
 pub struct Aes(());
 
+// The fearless AVX-512 tier includes both AES and SSE2.
+impl From<fearless_simd::Avx512> for Aes {
+    #[inline]
+    fn from(_: fearless_simd::Avx512) -> Self {
+        Self(())
+    }
+}
+
 impl Aes {
     /// Detect AES support.
     #[inline]
@@ -178,6 +186,16 @@ impl AesPairBlock {
     pub fn halves(self) -> [[u8; 16]; 2] {
         // SAFETY: both representations are 32 bytes and permit any bit pattern.
         unsafe { core::mem::transmute::<arch::__m256i, [[u8; 16]; 2]>(self.0) }
+    }
+}
+
+// The fearless AVX-512 tier includes AVX2, VAES and AES, the same
+// three features required by AesPair::detect.
+#[cfg(target_arch = "x86_64")]
+impl From<fearless_simd::Avx512> for AesPair {
+    #[inline]
+    fn from(_: fearless_simd::Avx512) -> Self {
+        Self(())
     }
 }
 

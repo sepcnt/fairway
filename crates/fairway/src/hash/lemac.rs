@@ -89,6 +89,10 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
 
     #[inline]
     fn hash_from(&self, prefix: Option<&Accumulator<S>>, nonce: Block, input: &[u8]) -> Block {
+        #[cfg(target_arch = "x86_64")]
+        if let fairytile::dispatch::Tier::Avx512(s) = fairytile::dispatch::Tier::best() {
+            return pair::hash_wide(s, self, prefix, nonce, input);
+        }
         let words = prefix.map_or(&self.init, |p| &p.words);
         let delay = prefix.map(|p| &p.delay);
         #[cfg(any(
@@ -98,30 +102,13 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
         ))]
         if let Some(aes) = fairway_simd::Aes::detect() {
             #[cfg(target_arch = "x86_64")]
-            if let Some(pair) = AesPair::detect() {
-                // Even one stripe benefits from the larger register file.
-                // The AES operations and message layout stay the same.
-                if let fairytile::dispatch::Tier::Avx512(s) = fairytile::dispatch::Tier::best() {
-                    use fearless_simd::Simd;
-                    return s.vectorize(
-                        #[inline(always)]
-                        || {
-                            if S == 2 {
-                                self.hash_pair::<true>(aes, pair, prefix, nonce, input)
-                            } else {
-                                Accumulator::finish::<_, F, true>(
-                                    aes, self, words, delay, nonce, input,
-                                )
-                            }
-                        },
-                    );
-                }
-                if S == 2 {
-                    return pair.vectorize(
-                        #[inline(always)]
-                        |pair| self.hash_pair::<false>(aes, pair, prefix, nonce, input),
-                    );
-                }
+            if S == 2
+                && let Some(pair) = AesPair::detect()
+            {
+                return pair.vectorize(
+                    #[inline(always)]
+                    |pair| self.hash_pair::<false>(aes, pair, prefix, nonce, input),
+                );
             }
             return aes.vectorize(
                 #[inline(always)]
@@ -241,20 +228,16 @@ impl<const S: usize> Accumulator<S> {
 
     fn absorb(&mut self, input: &[u8]) {
         #[cfg(target_arch = "x86_64")]
-        if S == 2
-            && let Some(pair) = AesPair::detect()
-        {
+        if S == 2 {
             if let fairytile::dispatch::Tier::Avx512(s) = fairytile::dispatch::Tier::best() {
-                use fearless_simd::Simd;
-                return s.vectorize(
+                return pair::absorb_wide(s, self, input);
+            }
+            if let Some(pair) = AesPair::detect() {
+                return pair.vectorize(
                     #[inline(always)]
-                    || self.absorb_pair::<true>(pair, input),
+                    |pair| self.absorb_pair::<false>(pair, input),
                 );
             }
-            return pair.vectorize(
-                #[inline(always)]
-                |pair| self.absorb_pair::<false>(pair, input),
-            );
         }
         #[cfg(any(
             target_arch = "x86",
