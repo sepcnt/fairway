@@ -107,7 +107,7 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
             {
                 return pair.vectorize(
                     #[inline(always)]
-                    |pair| self.hash_pair::<false>(aes, pair, prefix, nonce, input),
+                    |pair| self.hash_pair::<false>(aes, pair, prefix, nonce, input, pair::pad),
                 );
             }
             return aes.vectorize(

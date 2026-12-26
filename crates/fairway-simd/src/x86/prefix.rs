@@ -84,11 +84,11 @@ fearless_simd::kernel!(
 );
 
 fearless_simd::kernel!(
-    /// Load the first N bytes, filling the remaining lanes with zero.
+    /// Load up to 64 bytes, filling the remaining lanes with zero.
     #[inline(always)]
-    pub fn load_u8x64_prefix<const N: usize>(s: Avx512, src: &[u8; N]) -> u8x64<Avx512> {
-        let mask = const { byte_mask(N) };
-        // SAFETY: the mask selects exactly the N readable bytes of src.
+    pub fn load_u8x64_prefix(s: Avx512, src: &[u8]) -> u8x64<Avx512> {
+        let mask = byte_mask(src.len().min(64));
+        // SAFETY: the mask enables only readable bytes in the slice.
         unsafe { arch::_mm512_maskz_loadu_epi8(mask, src.as_ptr().cast()) }.simd_into(s)
     }
 );
@@ -133,5 +133,12 @@ fn byte_prefixes_leave_inactive_lanes_alone() {
         check::<48>(s);
         check::<63>(s);
         check::<64>(s);
+        let bytes = core::array::from_fn::<_, 67, _>(|i| i as u8);
+        for n in 0..=66 {
+            let v = load_u8x64_prefix(s, &bytes[1..1 + n]);
+            let used = n.min(64);
+            assert_eq!(&v.as_slice()[..used], &bytes[1..1 + used]);
+            assert!(v.as_slice()[used..].iter().all(|&b| b == 0));
+        }
     }
 }

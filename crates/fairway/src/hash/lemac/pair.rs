@@ -43,7 +43,20 @@ fearless_simd::kernel!(
     ) -> Block {
         let aes = fairway_simd::Aes::from(s);
         if S == 2 {
-            key.hash_pair::<true>(aes, s.into(), prefix, nonce, input)
+            // A short update followed by finalize is faster with the existing
+            // buffered path. Use masked padding only for one-shot messages.
+            if prefix.is_some() {
+                return key.hash_pair::<true>(aes, s.into(), prefix, nonce, input, pad);
+            }
+            key.hash_pair::<true>(
+                aes,
+                s.into(),
+                None,
+                nonce,
+                input,
+                #[inline(always)]
+                |tail| pad_wide(s, tail),
+            )
         } else {
             let words = prefix.map_or(&key.init, |p| &p.words);
             let delay = prefix.map(|p| &p.delay);
@@ -61,6 +74,7 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
         prefix: Option<&Accumulator<S>>,
         nonce: Block,
         input: &[u8],
+        pad: impl FnOnce(&[u8]) -> [AesPairBlock; 4],
     ) -> Block {
         let zero = AesPairBlock::from_halves(&ZERO, &ZERO);
         let mut stripe = Stripe::paired(
@@ -68,15 +82,7 @@ impl<const S: usize, const F: bool> LeMacKey<S, F> {
             prefix.map(|p| &p.delay),
         );
         let tail = stripe.absorb_pair::<WIDE>(pair, input);
-        // Match the paired register width. A 16-byte-aligned frame can
-        // leave a spilled 32-byte word straddling a page on every step.
-        #[repr(align(32))]
-        struct Pad([u8; STEP]);
-        let mut storage = Pad([0; STEP]);
-        let pad = &mut storage.0;
-        pad[..tail.len()].copy_from_slice(tail);
-        pad[tail.len()] = 1;
-        stripe.step(pair, Stripe::load_pair(pad));
+        stripe.step(pair, pad(tail));
         let total = stripe.seal(pair, zero, zero, Self::ROUNDS, |i| {
             AesPairBlock::from_halves(&self.fin[0][i], &self.fin[1][i])
         });
@@ -173,4 +179,40 @@ impl Stripe<AesPairBlock> {
         }
         tail
     }
+}
+
+#[inline(always)]
+pub(super) fn pad(tail: &[u8]) -> [AesPairBlock; 4] {
+    // Keep the temporary on a paired block boundary.
+    #[repr(align(32))]
+    struct Pad([u8; STEP]);
+    let mut pad = Pad([0; STEP]);
+    pad.0[..tail.len()].copy_from_slice(tail);
+    pad.0[tail.len()] = 1;
+    Stripe::load_pair(&pad.0)
+}
+
+#[inline(always)]
+fn pad_wide(s: fearless_simd::Avx512, tail: &[u8]) -> [AesPairBlock; 4] {
+    use fearless_simd::{prelude::*, u8x64};
+    if tail.is_empty() {
+        return pad(&[]);
+    }
+    // Only the final 64-byte half needs a masked load and a padding byte.
+    let (full, rest) = tail.as_chunks::<64>();
+    let indices = u8x64::from_fn(s, |i| i as u8);
+    let one = u8x64::splat(s, 1);
+    let last = u8x64::splat(s, rest.len() as u8);
+    let part = fairway_simd::x86::load_u8x64_prefix(s, rest);
+    let end = indices.simd_eq(last).select(one, part);
+    let halves = if let Some(first) = full.first() {
+        [u8x64::from_slice(s, first), end]
+    } else {
+        [end, u8x64::splat(s, 0)]
+    };
+    let [[a, b], [c, d]] = halves.map(|v| {
+        let words = v.as_slice().as_chunks::<32>().0;
+        [AesPairBlock::load(&words[0]), AesPairBlock::load(&words[1])]
+    });
+    [a, b, c, d]
 }

@@ -6,8 +6,8 @@ fn striped_hash_agrees_across_step_and_padding_boundaries() {
         let nonce = [9; 16];
         let data: Vec<_> = (0..65539).map(|i| (i * 37 + i / 53) as u8).collect();
         for len in [
-            511, 512, 513, 639, 640, 767, 768, 895, 896, 1023, 1024, 1025, 1151, 1152, 1153, 2305,
-            32767, 32768, 32769, 65539,
+            511, 512, 513, 575, 576, 577, 639, 640, 767, 768, 895, 896, 1023, 1024, 1025, 1151,
+            1152, 1153, 2305, 32767, 32768, 32769, 65539,
         ] {
             let input = &data[..len];
             let mut state = key.state();
