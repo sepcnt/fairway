@@ -1,6 +1,25 @@
-//! Scalar logarithms: bitwise range reduction plus factored polynomials.
+//! Scalar logarithms: bitwise range reduction and polynomial evaluation.
 
 #![allow(clippy::excessive_precision)]
+
+// Keep the scalar and packet rounding order identical. Horner evaluation
+// uses two fewer multiplies and avoids keeping z^2 and z^4 live.
+macro_rules! fast_polynomial {
+    ($t:ident, $base:expr, $z:ident, $e:ident, $fma:ident) => {{
+        let (factor, power) = match $base {
+            0 => (1.0_f64, core::$t::consts::LN_2),
+            1 => (core::f64::consts::LOG2_E, 1.0),
+            _ => (core::f64::consts::LOG10_E, core::$t::consts::LOG10_2),
+        };
+        let c = |value: f64| (value * factor) as $t;
+        let p = $z.$fma(c(-0.10415052602438714), c(0.20391195859159791));
+        let p = $z.$fma(p, c(-0.2562350754778312));
+        let p = $z.$fma(p, c(0.33362333005435102));
+        let p = $z.$fma(p, c(-0.49987522853513588));
+        let p = $z.$fma(p, c(0.99999706695836765));
+        $e.$fma(power, $z * p)
+    }};
+}
 
 include!("log/packet.rs");
 
@@ -120,20 +139,7 @@ macro_rules! family {
                 let e = (((delta as $i) >> $shift) as i32 + adjust) as $t;
                 let mantissa = <$t>::from_bits($fast_start + (delta & (((1 as $u) << $shift) - 1)));
                 let z = mantissa - 1.0;
-                let z2 = z * z;
-                let z4 = z2 * z2;
-                let (factor, power) = match BASE {
-                    0 => (1.0_f64, core::$t::consts::LN_2),
-                    1 => (core::f64::consts::LOG2_E, 1.0),
-                    _ => (core::f64::consts::LOG10_E, core::$t::consts::LOG10_2),
-                };
-                let c = |value: f64| (value * factor) as $t;
-                let a = c(0.99999706695836765) * z;
-                let b = z.mul_add(c(0.33362333005435102), c(-0.49987522853513588));
-                let d = z.mul_add(c(0.20391195859159791), c(-0.2562350754778312));
-                let low = z2.mul_add(b, a);
-                let high = z2.mul_add(c(-0.10415052602438714), d);
-                e.mul_add(power, z4.mul_add(high, low))
+                fast_polynomial!($t, BASE, z, e, mul_add)
             }
         }
     };

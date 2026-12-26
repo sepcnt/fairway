@@ -65,3 +65,24 @@ macro_rules! log_packets {
 
 log_packets!(single_precision, f32, f32s, single);
 log_packets!(double_precision, f64, f64s, double);
+
+#[test]
+fn fast_logs_meet_the_relative_error_budget_near_one() {
+    // This grid covers the reduced interval and is exact at both precisions.
+    for i in 0..=4096 {
+        let x = 0.75 + 0.75 * f64::from(i) / 4096.0;
+        for (actual, reference) in [
+            (double::fast_ln::<true>(x), x.ln()),
+            (double::fast_log2::<true>(x), x.log2()),
+            (double::fast_log10::<true>(x), x.log10()),
+            (f64::from(single::fast_ln::<true>(x as f32)), x.ln()),
+            (f64::from(single::fast_log2::<true>(x as f32)), x.log2()),
+            (f64::from(single::fast_log10::<true>(x as f32)), x.log10()),
+        ] {
+            assert!(
+                (actual - reference).abs() <= 8.2e-6 * reference.abs(),
+                "x={x}, result={actual}"
+            );
+        }
+    }
+}
