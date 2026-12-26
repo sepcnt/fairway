@@ -162,3 +162,103 @@ fn dot_and_matvec_cover_partial_and_empty_rows() {
         }
     }
 }
+
+#[cfg(feature = "half")]
+#[test]
+fn packed_loads_zero_tails_and_widen_binary16() {
+    use dot::F16;
+    use fearless_simd::prelude::*;
+
+    fn check<S: fairway_simd::Native>(s: S) {
+        let words = S::u16s::LEN;
+        let values = core::array::from_fn::<_, 35, _>(|i| i as u16 + 1);
+        let ints = values.map(i32::from);
+        for n in 0..=words + 1 {
+            let src = &values[1..1 + n];
+            let bits = s.load_u16_prefix(src);
+            let wide = s.load_f16_pair(src);
+            let single = s.load_i32_prefix(&ints[1..1 + n]);
+            for (i, &f) in wide
+                .0
+                .as_slice()
+                .iter()
+                .chain(wide.1.as_slice())
+                .enumerate()
+            {
+                let word = src.get(i).copied().unwrap_or_default();
+                assert_eq!(bits[i], word);
+                assert_eq!(f, F16::from_bits(word).to_f32());
+            }
+            for (i, &f) in single.as_slice().iter().enumerate() {
+                assert_eq!(f, i32::from(src.get(i).copied().unwrap_or_default()));
+            }
+        }
+        let all: Vec<_> = (0..=u16::MAX).collect();
+        for packet in all.chunks(words) {
+            let (lo, hi) = s.load_f16_pair(packet);
+            for (&bits, &actual) in packet.iter().zip(lo.as_slice().iter().chain(hi.as_slice())) {
+                let expected = F16::from_bits(bits).to_f32();
+                if expected.is_nan() {
+                    assert!(actual.is_nan());
+                } else {
+                    assert_eq!(actual.to_bits(), expected.to_bits(), "bits={bits:#06x}");
+                    assert_eq!(s.demote_f16(actual), bits);
+                    if expected.is_finite() {
+                        // Include tie cases in both signs and at overflow.
+                        let next = if bits & 0x7fff == 0x7bff {
+                            65536.0f32.copysign(expected)
+                        } else {
+                            F16::from_bits(bits + 1).to_f32()
+                        };
+                        let mid = (expected + next) * 0.5;
+                        assert_eq!(s.demote_f16(mid), F16::from_f32_const(mid).to_bits());
+                    }
+                }
+            }
+        }
+    }
+    fairytile::select_simd!(s, simd => check(s), scalar => ());
+}
+
+#[cfg(feature = "half")]
+#[test]
+fn half_dots_and_rows_use_the_common_prefix_in_single_precision() {
+    use dot::{Bf16, F16};
+    use fairway::matvec;
+
+    let x = core::array::from_fn::<_, 390, _>(|i| (i % 21) as f32 * 0.125 - 1.0);
+    let y = core::array::from_fn::<_, 132, _>(|i| (i % 13) as f32 * 0.125 - 0.5);
+    let hx = x.map(F16::from_f32);
+    let hy = y.map(F16::from_f32);
+    let bx = x.map(Bf16::from_f32);
+    let by = y.map(Bf16::from_f32);
+    let bias = [0.25, -1.0, 0.5].map(F16::from_f32);
+    for n in 0..=129 {
+        let expected = |r: usize| {
+            x[1 + r * n..][..n]
+                .iter()
+                .zip(&y[3..])
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+        };
+        let v = &hy[3..3 + n];
+        assert_eq!(dot::f16(&hx[1..], v), F16::from_f32(expected(0)));
+        assert_eq!(dot::f16(v, &hx[1..]), F16::from_f32(expected(0)));
+        assert_eq!(dot::bf16(&bx[1..], &by[3..3 + n]), expected(0));
+        assert_eq!(dot::f32_bf16(&x[1..1 + n], &by[3..]), expected(0));
+        let mut rows = [F16::NAN; 3];
+        matvec::f16(&hx[1..1 + 3 * n], v, Some(&bias), &mut rows, None).unwrap();
+        for r in 0..3 {
+            let sum = F16::from_f32(expected(r));
+            assert_eq!(rows[r], F16::from_f32(sum.to_f32() + bias[r].to_f32()));
+        }
+    }
+    // Each product would overflow if multiplied in binary16.
+    let a = [F16::MAX, -F16::MAX, F16::ONE];
+    let mut b = [F16::from_f32(2.0); 3];
+    assert_eq!(dot::f16(&a, &b), b[0]);
+    b[2] = F16::INFINITY;
+    assert_eq!(dot::f16(&a, &b), F16::INFINITY);
+    b[2] = F16::NAN;
+    assert!(dot::f16(&a, &b).is_nan());
+}

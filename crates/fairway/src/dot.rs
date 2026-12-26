@@ -213,7 +213,13 @@ dot_dispatch!(
 fn accumulate_i16<S: fairway_simd::Native>(s: S, a: &[i16], b: &[i16]) -> i32 {
     let lanes = S::i16s::LEN;
     if a.len() < lanes {
-        return i16_scalar(a, b);
+        let load = |x: &[i16]| {
+            s.load_u16_prefix(bytemuck::cast_slice(x))
+                .bitcast::<S::i16s>()
+        };
+        let mut pair = [S::i32s::splat(s, 0); 2];
+        s.accumulate_i16_products(&mut pair, load(a), load(b));
+        return (pair[0] + pair[1]).reduce_sum();
     }
     let load = |x: &[i16]| S::i16s::from_slice(s, &x[..lanes]);
     let mut sums = [[S::i32s::splat(s, 0); 2]; 2];
@@ -248,14 +254,34 @@ fn i16_scalar(a: &[i16], b: &[i16]) -> i32 {
     })
 }
 
-/// Inner product with binary16 inputs and result, accumulated in single precision.
 #[cfg(feature = "half")]
-pub fn f16(a: &[half::f16], b: &[half::f16]) -> half::f16 {
+dot_dispatch!(
+    /// Binary16 inner product accumulated in single precision and rounded
+    /// once to binary16. Reduction order depends on the SIMD width.
+    f16, f16_vector, F16 => F16, f16_scalar
+);
+
+#[cfg(feature = "half")]
+#[inline]
+pub(crate) fn f16_scalar(a: &[F16], b: &[F16]) -> F16 {
     let sum = a
         .iter()
         .zip(b)
         .fold(0.0, |acc, (&x, &y)| x.to_f32().mul_add(y.to_f32(), acc));
-    half::f16::from_f32(sum)
+    F16::from_f32(sum)
+}
+
+#[cfg(feature = "half")]
+#[inline(always)]
+pub(crate) fn f16_vector<S: fairway_simd::Native>(s: S, a: &[F16], b: &[F16]) -> F16 {
+    let sum = accumulate_promoted(
+        s,
+        a.reinterpret_cast(),
+        b.reinterpret_cast(),
+        S::load_f16_pair,
+        S::load_f16_pair,
+    );
+    F16::from_bits(s.demote_f16(sum))
 }
 
 #[cfg(feature = "half")]
@@ -303,28 +329,20 @@ pub(crate) fn bf16_scalar(a: &[Bf16], b: &[Bf16]) -> f32 {
 
 #[cfg(feature = "half")]
 #[inline(always)]
-fn bf16_pair((&a, &b): (&u16, &u16)) -> f32 {
-    Bf16::from_bits(a).to_f32() * Bf16::from_bits(b).to_f32()
-}
-
-#[cfg(feature = "half")]
-#[inline(always)]
-pub(crate) fn bf16_vector<S: Simd>(s: S, a: &[Bf16], b: &[Bf16]) -> f32 {
-    accumulate_bf16(
+pub(crate) fn bf16_vector<S: fairway_simd::Native>(s: S, a: &[Bf16], b: &[Bf16]) -> f32 {
+    accumulate_promoted(
         s,
         a.reinterpret_cast(),
         b.reinterpret_cast(),
-        promote_bf16,
-        bf16_pair,
+        split_bf16,
+        split_bf16,
     )
 }
 
 #[cfg(all(feature = "half", any(target_arch = "x86", target_arch = "x86_64")))]
 #[inline(always)]
 pub(crate) fn bf16_native_vector(token: fairway_simd::Avx512Bf16, a: &[Bf16], b: &[Bf16]) -> f32 {
-    use fearless_simd::{f32x16, u16x32};
-
-    accumulate_native_bf16::<_, u16x32<_>, f32x16<_>>(
+    accumulate_native_bf16(
         token.base(),
         a.reinterpret_cast(),
         b.reinterpret_cast(),
@@ -336,9 +354,7 @@ pub(crate) fn bf16_native_vector(token: fairway_simd::Avx512Bf16, a: &[Bf16], b:
 #[cfg(all(feature = "half", target_arch = "aarch64"))]
 #[inline(always)]
 pub(crate) fn bf16_neon_vector(token: fairway_simd::NeonBf16, a: &[Bf16], b: &[Bf16]) -> f32 {
-    use fearless_simd::{f32x4, u16x8};
-
-    accumulate_native_bf16::<_, u16x8<_>, f32x4<_>>(
+    accumulate_native_bf16(
         token.base(),
         a.reinterpret_cast(),
         b.reinterpret_cast(),
@@ -352,39 +368,22 @@ pub(crate) fn bf16_neon_vector(token: fairway_simd::NeonBf16, a: &[Bf16], b: &[B
     any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[inline(always)]
-fn accumulate_native_bf16<S, U, F>(
+fn accumulate_native_bf16<S: fairway_simd::Native>(
     s: S,
     a: &[u16],
     b: &[u16],
-    dot_pairs: impl Fn(F, U, U) -> F,
-) -> f32
-where
-    S: Simd,
-    U: SimdBase<S, Element = u16>,
-    F: SimdFloat<S, Element = f32>,
-{
-    let lanes = U::LEN;
-    let mut lo = F::splat(s, 0.0);
-    let mut hi = lo;
-    let mut aa = a.chunks_exact(2 * lanes);
-    let mut bb = b.chunks_exact(2 * lanes);
-    for (a, b) in aa.by_ref().zip(bb.by_ref()) {
-        let (a0, a1) = a.split_at(lanes);
-        let (b0, b1) = b.split_at(lanes);
-        lo = dot_pairs(lo, U::from_slice(s, a0), U::from_slice(s, b0));
-        hi = dot_pairs(hi, U::from_slice(s, a1), U::from_slice(s, b1));
-    }
-    let mut aa = aa.remainder().chunks_exact(lanes);
-    let mut bb = bb.remainder().chunks_exact(lanes);
-    for (x, y) in aa.by_ref().zip(bb.by_ref()) {
-        lo = dot_pairs(lo, U::from_slice(s, x), U::from_slice(s, y));
-    }
+    dot_pairs: impl Fn(S::f32s, S::u16s, S::u16s) -> S::f32s,
+) -> f32 {
+    let zero = S::f32s::splat(s, 0.0);
+    let [lo, hi] = accumulate_pairs(
+        s,
+        a,
+        b,
+        zero,
+        #[inline(always)]
+        |acc, x, y| dot_pairs(acc, s.load_u16_prefix(x), s.load_u16_prefix(y)),
+    );
     (lo + hi).reduce_sum()
-        + aa.remainder()
-            .iter()
-            .zip(bb.remainder())
-            .map(bf16_pair)
-            .sum::<f32>()
 }
 
 /// Mixed single-precision and bfloat16 inner product.
@@ -407,16 +406,26 @@ pub(crate) fn f32_bf16_scalar(a: &[f32], b: &[Bf16]) -> f32 {
 
 #[cfg(feature = "half")]
 #[inline(always)]
-pub(crate) fn f32_bf16_vector<S: Simd>(s: S, a: &[f32], b: &[Bf16]) -> f32 {
-    accumulate_bf16(s, a, b.reinterpret_cast(), load_f32_pair, |(&x, &y)| {
-        x * Bf16::from_bits(y).to_f32()
-    })
+pub(crate) fn f32_bf16_vector<S: fairway_simd::Native>(s: S, a: &[f32], b: &[Bf16]) -> f32 {
+    accumulate_promoted(s, a, b.reinterpret_cast(), load_f32_pair, promote_bf16)
 }
 
 #[cfg(feature = "half")]
 #[inline(always)]
-fn promote_bf16<S: Simd>(s: S, input: &[u16]) -> (S::f32s, S::f32s) {
-    let (lo, hi) = S::u16s::from_slice(s, input).widen();
+fn split_bf16<S: fairway_simd::Native>(s: S, input: &[u16]) -> (S::f32s, S::f32s) {
+    // For two packed inputs only the product pairing matters. Extract
+    // alternating values without widening or permuting either packet.
+    let pairs = s.load_u16_prefix(input).bitcast::<S::u32s>();
+    (
+        S::f32s::from_bits(pairs << 16),
+        S::f32s::from_bits(pairs & 0xffff_0000),
+    )
+}
+
+#[cfg(feature = "half")]
+#[inline(always)]
+fn promote_bf16<S: fairway_simd::Native>(s: S, input: &[u16]) -> (S::f32s, S::f32s) {
+    let (lo, hi) = s.load_u16_prefix(input).widen();
     (
         S::f32s::from_bits(lo << 16u32),
         S::f32s::from_bits(hi << 16u32),
@@ -425,50 +434,69 @@ fn promote_bf16<S: Simd>(s: S, input: &[u16]) -> (S::f32s, S::f32s) {
 
 #[cfg(feature = "half")]
 #[inline(always)]
-fn load_f32_pair<S: Simd>(s: S, input: &[f32]) -> (S::f32s, S::f32s) {
-    let (lo, hi) = input.split_at(S::f32s::LEN);
-    (S::f32s::from_slice(s, lo), S::f32s::from_slice(s, hi))
+fn load_f32_pair<S: fairway_simd::Native>(s: S, input: &[f32]) -> (S::f32s, S::f32s) {
+    let (lo, hi) = input.split_at(input.len().min(S::f32s::LEN));
+    let load = |x: &[f32]| {
+        s.load_i32_prefix(bytemuck::cast_slice(x))
+            .bitcast::<S::f32s>()
+    };
+    (load(lo), load(hi))
 }
 
 #[cfg(feature = "half")]
 #[inline(always)]
-fn accumulate_bf16<S: Simd, A>(
+fn accumulate_promoted<S: fairway_simd::Native, A>(
     s: S,
     a: &[A],
     b: &[u16],
-    load: impl Fn(S, &[A]) -> (S::f32s, S::f32s),
-    tail: impl Fn((&A, &u16)) -> f32,
+    load_a: impl Fn(S, &[A]) -> (S::f32s, S::f32s),
+    load_b: impl Fn(S, &[u16]) -> (S::f32s, S::f32s),
 ) -> f32 {
-    let lanes = S::u16s::LEN;
     let zero = S::f32s::splat(s, 0.0);
-    let mut sums = [zero; 4];
+    let [[a0, a1], [a2, a3]] = accumulate_pairs(
+        s,
+        a,
+        b,
+        [zero; 2],
+        #[inline(always)]
+        |[lo, hi], x, y| {
+            let (al, ah) = load_a(s, x);
+            let (bl, bh) = load_b(s, y);
+            [al.mul_add(bl, lo), ah.mul_add(bh, hi)]
+        },
+    );
+    ((a0 + a1) + (a2 + a3)).reduce_sum()
+}
+
+// Both hardware pairwise dot products and widened FMAs consume one packed
+// packet per step. Keep the last full packet distinct from a zero-filled tail.
+#[cfg(feature = "half")]
+#[inline(always)]
+fn accumulate_pairs<S: fairway_simd::Native, A, R: Copy>(
+    _s: S,
+    a: &[A],
+    b: &[u16],
+    zero: R,
+    step: impl Fn(R, &[A], &[u16]) -> R,
+) -> [R; 2] {
+    let lanes = S::u16s::LEN;
+    let (mut lo, mut hi) = (zero, zero);
     let mut aa = a.chunks_exact(2 * lanes);
     let mut bb = b.chunks_exact(2 * lanes);
     for (a, b) in aa.by_ref().zip(bb.by_ref()) {
-        macro_rules! mac {
-            ($i:literal) => {
-                let row = $i * lanes..($i + 1) * lanes;
-                let (al, ah) = load(s, &a[row.clone()]);
-                let (bl, bh) = promote_bf16(s, &b[row]);
-                sums[2 * $i] = al.mul_add(bl, sums[2 * $i]);
-                sums[2 * $i + 1] = ah.mul_add(bh, sums[2 * $i + 1]);
-            };
-        }
-        fairytile::unroll!(2, mac!);
+        let (a0, a1) = a.split_at(lanes);
+        let (b0, b1) = b.split_at(lanes);
+        lo = step(lo, a0, b0);
+        hi = step(hi, a1, b1);
     }
-    let [mut a0, mut a1, a2, a3] = sums;
-    let mut aa = aa.remainder().chunks_exact(lanes);
-    let mut bb = bb.remainder().chunks_exact(lanes);
-    for (a, b) in aa.by_ref().zip(bb.by_ref()) {
-        let (al, ah) = load(s, a);
-        let (bl, bh) = promote_bf16(s, b);
-        a0 = al.mul_add(bl, a0);
-        a1 = ah.mul_add(bh, a1);
+    let (mut x, mut y) = (aa.remainder(), bb.remainder());
+    if x.len() >= lanes {
+        lo = step(lo, &x[..lanes], &y[..lanes]);
+        x = &x[lanes..];
+        y = &y[lanes..];
     }
-    ((a0 + a1) + (a2 + a3)).reduce_sum()
-        + aa.remainder()
-            .iter()
-            .zip(bb.remainder())
-            .map(tail)
-            .sum::<f32>()
+    if !x.is_empty() {
+        hi = step(hi, x, y);
+    }
+    [lo, hi]
 }

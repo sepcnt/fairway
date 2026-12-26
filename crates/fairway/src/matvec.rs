@@ -116,7 +116,14 @@ macro_rules! product {
 // Select the target once per serial matrix or parallel output chunk.
 macro_rules! float_product {
     ($name:ident, $accumulate:ident, $add:expr) => {
-        product!($name, $name, $name, $name, |matrix, vector, bias, output| {
+        float_product!(
+            $name, $name, $accumulate,
+            |a: &[$name], b: &[$name]| a.iter().zip(b).map(|(&a, &b)| a * b).sum(),
+            $add
+        );
+    };
+    ($name:ident, $ty:ty, $accumulate:ident, $scalar:expr, $add:expr) => {
+        product!($name, $ty, $ty, $ty, |matrix, vector, bias, output| {
             use fearless_simd::prelude::*;
             fairytile::select_simd!(
                 s,
@@ -131,7 +138,7 @@ macro_rules! float_product {
                 ),
                 scalar => write_rows(
                     matrix, vector, bias, output,
-                    |a: &[$name], b: &[$name]| a.iter().zip(b).map(|(&a, &b)| a * b).sum(),
+                    $scalar,
                     $add,
                 ),
             );
@@ -144,11 +151,10 @@ float_product!(f32, accumulate_f32, |a, &b| a + b);
 float_product!(f64, accumulate_f64, |a, &b| f64::from(a as f32 + b as f32));
 
 #[cfg(feature = "half")]
-product!(f16, dot::F16, dot::F16, dot::F16, |m, v, b, o| {
-    write_rows(m, v, b, o, dot::f16, |a, b| {
-        dot::F16::from_f32(a.to_f32() + b.to_f32())
-    })
+float_product!(f16, dot::F16, f16_vector, dot::f16_scalar, |a, b| {
+    dot::F16::from_f32(a.to_f32() + b.to_f32())
 });
+
 #[cfg(feature = "half")]
 product!(bf16_f32, dot::Bf16, f32, f32, |m, v, b, o| {
     use fearless_simd::prelude::*;
