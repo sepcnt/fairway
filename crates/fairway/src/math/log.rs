@@ -11,9 +11,7 @@ macro_rules! family {
         /// Logarithms at this IEEE 754 width.
         pub mod $m {
             const P: &[$t] = &[$($p),+];
-            log_packets!($t, $u, $shift, $bias, $ref_start, $ref_mask, $keep,
-                $fast_start, $scale_by, $scale, $hi, $lo);
-
+            log_packets!($t, $u, $shift, $bias, $ref_start, $fast_start, $hi, $lo);
 
             #[inline]
             fn core_log<const SUBNORMALS: bool>(x: $t) -> $t {

@@ -2,8 +2,7 @@
 
 macro_rules! log_packets {
     ($t:ident, $u:ty, $shift:literal, $bias:literal,
-     $reference:literal, $reference_mask:literal, $keep:literal,
-     $fast_start:literal, $adjust:literal, $scale:literal, $hi:literal, $lo:literal) => {
+     $reference:literal, $fast_start:literal, $hi:literal, $lo:literal) => {
         /// Apply a logarithm packet using a selected approximation and base
         /// (0: natural, 1: binary, 2: decimal).
         #[inline(always)]
@@ -12,17 +11,13 @@ macro_rules! log_packets {
             S: fearless_simd::Simd,
             V: fearless_simd::SimdFloat<S, Element = $t>,
         {
+            use fearless_simd::prelude::*;
             let scale = match BASE {
                 0 => 1.0,
                 1 => core::$t::consts::LOG2_E,
                 _ => core::$t::consts::LOG10_E,
             };
-            // Include 128-bit NEON and Wasm packets in the normal-input path.
-            let bytes = V::LEN * core::mem::size_of::<$t>();
-            if SUBNORMALS && (bytes == 16 || (P.len() == 4 && bytes == 32)
-                || (!FAST && P.len() != 4 && bytes == 64))
-            {
-                use fearless_simd::prelude::*;
+            if SUBNORMALS {
                 // A full positive-normal packet needs neither subnormal
                 // rescaling nor the exceptional result blends.
                 let min = <$t>::MIN_POSITIVE.to_bits();
@@ -40,15 +35,11 @@ macro_rules! log_packets {
             } else {
                 accurate_log_packet::<S, V, SUBNORMALS>(x) * scale
             };
-            if !FAST && P.len() == 4 {
-                use fearless_simd::prelude::*;
-                // Positive finite lanes, including subnormals, already
-                // have the final result. Keep the existing mixed-packet fallback.
-                let positive_finite = (x.to_bits() - (1 as $u))
-                    .simd_lt(<$t>::INFINITY.to_bits() - 1);
-                if positive_finite.all_true() {
-                    return y;
-                }
+            // A subnormal lane only needs normalization. Avoid the
+            // special-result blends unless the packet also leaves the domain.
+            let positive = (x.to_bits() - (1 as $u)).simd_lt(<$t>::INFINITY.to_bits() - 1);
+            if positive.all_true() {
+                return y;
             }
             finish_log::<S, V>(x, y)
         }
@@ -74,18 +65,14 @@ macro_rules! log_packets {
             V: fearless_simd::SimdFloat<fearless_simd::Avx512, Element = $t>
                 + fairway_simd::x86::Avx512LogReduce,
         {
-            use fearless_simd::Avx512;
+            use fearless_simd::{Avx512, prelude::*};
             let (mantissa, exponent) = x.log_reduce();
             let value = fast_log_poly::<Avx512, V, BASE>(mantissa, exponent);
-            if P.len() == 4 && V::LEN == 16 {
-                use fearless_simd::prelude::*;
-                // The native reducer covers positive subnormals too.
-                // Bypass per-lane special results only for a proven packet.
-                let positive_finite = (x.to_bits() - (1 as $u))
-                    .simd_lt(<$t>::INFINITY.to_bits() - 1);
-                if positive_finite.all_true() {
-                    return value;
-                }
+            // GETEXP returns -inf for zero and +inf for +inf. GETMANT
+            // gives a finite mantissa for both, so the polynomial already
+            // yields the required result for all nonnegative non-NaNs.
+            if x.to_bits().simd_le(<$t>::INFINITY.to_bits()).all_true() {
+                return value;
             }
             finish_log::<Avx512, V>(x, value)
         }
@@ -102,9 +89,7 @@ macro_rules! log_packets {
             let y = x + 1.0;
             let (mantissa, exponent) = y.log_reduce();
             let log = fast_log_poly::<fearless_simd::Avx512, V, 0>(mantissa, exponent);
-            if V::LEN * core::mem::size_of::<$t>() == 64
-                && regular_log1p_packet::<fearless_simd::Avx512, V>(y)
-            {
+            if regular_log1p_packet::<fearless_simd::Avx512, V>(y) {
                 return log * (x / (y - 1.0));
             }
             finish_log1p::<fearless_simd::Avx512, V>(x, y, log)
@@ -117,11 +102,15 @@ macro_rules! log_packets {
             V: fearless_simd::SimdFloat<S, Element = $t>,
         {
             use fearless_simd::prelude::*;
-            let inf = V::splat(x.token(), <$t>::INFINITY);
-            let nan = V::splat(x.token(), <$t>::NAN);
-            let y = x.simd_lt(0.0).select(nan, y);
-            let y = x.simd_eq(0.0).select(-inf, y);
-            (x.is_nan() | x.simd_eq(inf)).select(x, y)
+            // Classify the original bits without feeding subnormal lanes
+            // back into floating-point comparisons.
+            let bits = x.to_bits();
+            let abs = bits & (<$u>::MAX >> 1);
+            let inf = <$t>::INFINITY.to_bits();
+            let negative = bits.simd_gt((-0.0 as $t).to_bits());
+            let y = negative.select(V::splat(x.token(), <$t>::NAN), y);
+            let y = abs.simd_eq(0 as $u).select(V::splat(x.token(), <$t>::NEG_INFINITY), y);
+            (abs.simd_gt(inf) | bits.simd_eq(inf)).select(x, y)
         }
 
         /// Natural logarithm of one plus x, with cancellation correction.
@@ -143,9 +132,7 @@ macro_rules! log_packets {
             } else {
                 accurate_log_packet::<S, V, false>(y)
             };
-            if FAST && (V::LEN * core::mem::size_of::<$t>() == 16 || (P.len() == 4 && V::LEN == 8))
-                && regular_log1p_packet::<S, V>(y)
-            {
+            if regular_log1p_packet::<S, V>(y) {
                 return log * (x / (y - 1.0));
             }
             finish_log1p::<S, V>(x, y, log)
@@ -190,24 +177,32 @@ macro_rules! log_packets {
             V: fearless_simd::SimdFloat<S, Element = $t>,
         {
             use fearless_simd::prelude::*;
-            let subnormal = x.simd_lt(<$t>::MIN_POSITIVE);
-            let x = if SUBNORMALS { subnormal.select(x * $scale, x) } else { x };
+            let fraction_mask = <$t>::MIN_POSITIVE.to_bits() - 1;
+            let offset = (1_u64 << $shift) as $t;
+            let anchor = offset.to_bits();
+            let bits = x.to_bits();
+            let subnormal = bits.simd_lt(<$t>::MIN_POSITIVE.to_bits());
+            let x = if SUBNORMALS {
+                // For a subnormal with fraction m, x = m * 2^(1-bias-p).
+                // At 2^p the spacing is 1, so subtracting it recovers m
+                // exactly, without a floating-point subnormal operand.
+                let m = V::from_bits((bits & fraction_mask) | anchor) - offset;
+                subnormal.select(m, x)
+            } else {
+                x
+            };
             let one: $u = ($bias as $u) << $shift;
             let start: $u = if FAST { $fast_start } else { $reference };
             let bits = x.to_bits();
             let shifted = bits + (one - start);
             // The small unsigned biased exponent fits exactly in a float's
             // explicit fraction. Reinterpret with exponent p and remove 2^p.
-            let anchor = ((1_u64 << $shift) as $t).to_bits();
             let e = V::from_bits((shifted >> $shift) | anchor)
                 - (((1_u64 << $shift) + ($bias as u64)) as $t);
             let e = if SUBNORMALS {
-                subnormal.select(e - ($adjust as $t), e)
+                subnormal.select(e - (($shift + $bias - 1) as $t), e)
             } else { e };
-            // Both start and its offset from one have zeroes in the kept
-            // low bits, so one mask preserves the entire significand.
-            let mantissa_mask: $u = if FAST { ((1 as $u) << $shift) - 1 } else { $reference_mask | $keep };
-            let y = V::from_bits((shifted & mantissa_mask) + start);
+            let y = V::from_bits((shifted & fraction_mask) + start);
             (y, e)
         }
 
