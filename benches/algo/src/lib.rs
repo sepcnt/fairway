@@ -62,11 +62,10 @@ pub fn highway_target(isa: &str) -> Result<i64, &'static str> {
     }
 }
 
-// These original fixtures instantiate only one Highway target per tier.
 // Their linked Rust shim (not the Criterion executable) selects the tier.
 pub fn baseline_target(isa: &str) -> Result<i64, &'static str> {
     match isa {
-        "AVX2" | "AVX3_ZEN4" | "NEON" => target_bit(isa),
+        "AVX2" | "AVX3_ZEN4" | "AVX3_SPR" | "NEON" => target_bit(isa),
         _ => Err("unsupported original baseline target"),
     }
 }

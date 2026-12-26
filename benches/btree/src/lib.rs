@@ -16,6 +16,7 @@ pub enum Target {
     Avx2,
     Avx3,
     Avx3Spr,
+    Neon,
 }
 
 #[repr(u32)]

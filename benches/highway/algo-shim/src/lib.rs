@@ -1228,7 +1228,13 @@ fn native_target() -> i64 {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         fairytile::dispatch::Tier::Avx2(_) => 1 << 9,
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        fairytile::dispatch::Tier::Avx512(_) => 1 << 6,
+        fairytile::dispatch::Tier::Avx512(_) => {
+            if std::is_x86_feature_detected!("avx512fp16") {
+                1 << 4 // AVX3_SPR
+            } else {
+                1 << 6 // AVX3_ZEN4
+            }
+        }
         #[cfg(target_arch = "aarch64")]
         fairytile::dispatch::Tier::Neon(_) => 1 << 28,
         _ => 0,

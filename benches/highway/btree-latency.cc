@@ -259,7 +259,8 @@ extern "C" int64_t fairway_btree_highway_target(uint32_t requested) {
   const int64_t wanted = requested == 0 ? HWY_AVX3_ZEN4 :
                          requested == 1 ? HWY_AVX2 :
                          requested == 2 ? HWY_AVX3 :
-                         requested == 3 ? HWY_AVX3_SPR : 0;
+                         requested == 3 ? HWY_AVX3_SPR :
+                         requested == 4 ? HWY_NEON : 0;
   return available & wanted;
 }
 
@@ -279,6 +280,9 @@ extern "C" fairway_btree::Latency fairway_btree_highway_latency(
 #if HWY_TARGETS & HWY_AVX2
   if (target == HWY_AVX2) return N_AVX2::BtreeLatency(fixture, shape, phase);
 #endif
+#if HWY_TARGETS & HWY_NEON
+  if (target == HWY_NEON) return N_NEON::BtreeLatency(fixture, shape, phase);
+#endif
   return {};
 }
 
@@ -295,6 +299,9 @@ extern "C" fairway_btree::Footprints fairway_btree_highway_memory(
 #endif
 #if HWY_TARGETS & HWY_AVX2
   if (target == HWY_AVX2) return N_AVX2::BtreeMemory(fixture, shape);
+#endif
+#if HWY_TARGETS & HWY_NEON
+  if (target == HWY_NEON) return N_NEON::BtreeMemory(fixture, shape);
 #endif
   return {};
 }

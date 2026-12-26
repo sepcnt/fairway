@@ -64,12 +64,12 @@ cmake --build "$build" --parallel "${JOBS:-3}" --target "${fixtures[@]}"
 
 export FAIRWAY_BENCH_FIXTURE=$build FAIRWAY_BENCH_FIXTURES=$build
 export FAIRWAY_LEMAC_MODE=native FAIRWAY_INTEGER_HASH_MODE=simd FAIRWAY_CUCKOO_NATIVE=1
-if [[ $suite == btree ]]; then export FAIRWAY_BENCH_FIXTURE=$build/libfairway_btree_fixture.so; fi
-if [[ $suite == sort ]]; then
-    ext=so
-    if [[ $(uname) == Darwin ]]; then ext=dylib; fi
-    export FAIRWAY_SORT_FIXTURE=$build/libfairway_highway.$ext
-fi
+ext=so
+if [[ $(uname) == Darwin ]]; then ext=dylib; fi
+case $suite in
+    btree) export FAIRWAY_BENCH_FIXTURE=$build/libfairway_btree_fixture.$ext ;;
+    sort) export FAIRWAY_SORT_FIXTURE=$build/libfairway_highway.$ext ;;
+esac
 
 results=$(mktemp -d "$out/criterion.XXXXXXXX")
 for name in "${cases[@]}"; do

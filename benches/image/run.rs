@@ -112,6 +112,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target = match isa.as_str() {
         "AVX2" => 1 << 9,
         "AVX3_ZEN4" => 1 << 6,
+        "AVX3_SPR" => 1 << 4,
+        "NEON" => 1 << 28,
         _ => return Err("not an approved baseline target".into()),
     };
     for (fixture, name, size, phases, variants) in [

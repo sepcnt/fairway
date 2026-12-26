@@ -26,10 +26,10 @@ These short runs screen for regressions. Use the longer CI measurements and
 interleaved comparisons before accepting a change.
 
 To reproduce a shard after the setup above, install CMake and Ninja, then run
-`bash .github/criterion/sweep.sh AVX2 core`. Use `AVX2` on Linux x64 or
-`NEON` on Apple Silicon with `core`, `math`, `examples`, `cuckoo` or `sort`.
-The x64 jobs also cover `image` and `btree` (requires Abseil). On Sapphire
-Rapids use `AVX3_SPR` for `core`, `math` and `sort`.
+`bash .github/criterion/sweep.sh AVX2 core`. Use `AVX2` on Linux x64,
+`NEON` on Apple Silicon, or `AVX3_SPR` on Sapphire Rapids. The same seven
+shards run on all three: `core`, `math`, `examples`, `cuckoo`, `image`, `btree`
+(requires Abseil) and `sort`. The NEON math adapter provides exp and log.
 
 ## SIMD changes
 

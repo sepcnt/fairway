@@ -33,6 +33,7 @@ fn run() -> Result<(), String> {
         "AVX3" => Target::Avx3,
         "AVX3_SPR" => Target::Avx3Spr,
         "AVX2" => Target::Avx2,
+        "NEON" => Target::Neon,
         _ => return Err(format!("unsupported baseline target {target_name}")),
     };
     // SAFETY: FAIRWAY_BENCH_FIXTURE refers to the workspace's CMake-built adapter.
@@ -48,11 +49,15 @@ fn run() -> Result<(), String> {
             Tier::Avx512(_) => "AVX512",
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Tier::Avx2(_) => "AVX2",
+            #[cfg(target_arch = "aarch64")]
+            Tier::Neon(_) => "NEON",
             _ => "scalar",
         };
         let correct_target = matches!(
             (backend, requested),
-            ("AVX512", Target::Avx3 | Target::Avx3Zen4 | Target::Avx3Spr) | ("AVX2", Target::Avx2)
+            ("AVX512", Target::Avx3 | Target::Avx3Zen4 | Target::Avx3Spr)
+                | ("AVX2", Target::Avx2)
+                | ("NEON", Target::Neon)
         );
         if !correct_target {
             return Err(format!(
