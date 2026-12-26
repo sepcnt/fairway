@@ -428,12 +428,15 @@ impl<K: TreeKey, V: TreeValue> Iterator for Iter<'_, K, V> {
     #[inline(always)]
     fn fold<B, F: FnMut(B, Self::Item) -> B>(mut self, init: B, f: F) -> B {
         use fearless_simd::Simd;
-        // On AVX2 the loop-carried reduction benefits from fetching two
-        // leaves ahead. Unit folds (for_each) already overlap the loads.
+        // AVX2 gains from two-leaf lookahead for wide-key reductions.
+        // Skip the extra loads for narrower keys and unit folds (for_each).
         fairytile::select_simd!(
             s,
             avx512 => s.vectorize(#[inline(always)] move || self.fold_leaves(init, f, false)),
-            avx2 => s.vectorize(#[inline(always)] move || self.fold_leaves(init, f, size_of::<B>() != 0)),
+            avx2 => s.vectorize(
+                #[inline(always)]
+                move || self.fold_leaves(init, f, K::WIDTH == 8 && size_of::<B>() != 0),
+            ),
             portable => s.vectorize(#[inline(always)] move || self.fold_leaves(init, f, false)),
             scalar => self.fold_leaves(init, f, false),
         )

@@ -2,7 +2,7 @@ use std::{hint::black_box as bb,time::Instant};
 fn time(name:&str,n:usize,f:&[&dyn Fn()->u64], count:usize){
     let expected=f[0]();
     for func in f {assert_eq!(func(),expected);}
-    for r in 0..(4+12){
+    for r in 0..(4+8){
         let mut ts=vec![0.;f.len()];
         for j in 0..f.len(){
             let i=(r/2+if r%2==0{j}else{f.len()-j-1})%f.len();
@@ -24,7 +24,7 @@ fn main(){
         let queries:Vec<u64>=(0..65536).map(|_|{seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;seed%((n as u64+1)*10)}).collect();
         let q=&queries;
         let pairs:Vec<_>=keys.iter().copied().zip(values.iter().copied()).collect();
-        let passes=(7000000/n).max(4);
+        let passes=(10000000/n).max(10);
         let tree_set=tree::BTreeSet::from_sorted(&keys).unwrap(); let tree_map=tree::BTreeMap::from_sorted(&pairs).unwrap();
         use fearless_simd::Simd;
 macro_rules! walk {

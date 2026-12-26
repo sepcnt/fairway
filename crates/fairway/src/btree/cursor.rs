@@ -102,7 +102,7 @@ impl<'a, K: TreeKey> Path<'a, K> {
         use zerocopy::IntoBytes;
 
         if let Some(Some(leaf)) = self.siblings.leaves.get(self.siblings.slot + 2) {
-            for line in leaf.as_bytes().chunks_exact(64) {
+            for line in leaf.as_bytes().as_chunks::<64>().0 {
                 fearless_simd::prefetch_read(&line[0]);
             }
         }

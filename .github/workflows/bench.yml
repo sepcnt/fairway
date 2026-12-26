@@ -1,4 +1,4 @@
-name: Full Criterion sweep
+name: Full Criterion sweep (AVX2 wide-key walks)
 on:
   workflow_dispatch:
   push:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        isa: [AVX2, NEON]
+        isa: [AVX2]
         suite: [btree]
     runs-on: ${{ matrix.isa == 'NEON' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 60

@@ -1,4 +1,4 @@
-name: Matched BTree kernels
+name: AVX2 wide-key folds with pinned sample sizes
 on:
   push:
     branches: [bench/btree36]
@@ -14,7 +14,6 @@ jobs:
           - {isa: AVX2, runner: ubuntu-24.04}
           - {isa: AVX2, runner: ubuntu-latest}
           - {isa: AVX2, runner: ubuntu-22.04}
-          - {isa: NEON, runner: macos-15}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     steps:
