@@ -190,8 +190,14 @@ fn record_sort_keeps_values_and_restores_partial_compaction() {
                 (u128::from(hi) << 64) | u128::from(lo)
             })
             .collect();
-        for change in [0, 1 << 57, 1 << 127] {
-            *input.last_mut().unwrap() ^= change;
+        for (at, change) in [
+            (0, 0),
+            (n / 2, 1 << 57),
+            (n - 2, 1 << 127),
+            (n - 1, 1 << 57),
+            (n - 1, 1 << 127),
+        ] {
+            input[at as usize] ^= change;
             for order in [Order::Ascending, Order::Descending] {
                 let mut expected = input.clone();
                 expected.sort_unstable();
@@ -220,7 +226,31 @@ fn record_sort_keeps_values_and_restores_partial_compaction() {
                 sort(&mut words, order);
                 assert_eq!(words, expected);
             }
-            *input.last_mut().unwrap() ^= change;
+            input[at as usize] ^= change;
+        }
+    }
+}
+
+#[test]
+fn record_tiles_keep_both_sign_bits_and_extreme_padding_values() {
+    let fields = [0, 1, i64::MAX as u64, 1 << 63, u64::MAX];
+    for n in [3, 8, 9, 16, 17, 31, 32, 33, 63, 64, 97, 127, 128, 257] {
+        let mut records: Vec<_> = (0..n)
+            .map(|i| {
+                let j = (i * 17) % 25;
+                (u128::from(fields[j / 5]) << 64) | u128::from(fields[j % 5])
+            })
+            .collect();
+        let mut expected = records.clone();
+        expected.sort_unstable();
+        for order in [Order::Ascending, Order::Descending] {
+            for k in [0, n / 2, n - 1] {
+                let mut work = records.clone();
+                assert_eq!(select(&mut work, k, order), expected[k]);
+            }
+            sort(&mut records, order);
+            assert_eq!(records, expected);
+            expected.reverse();
         }
     }
 }

@@ -107,10 +107,13 @@ fn compact<S: Simd>(s: S, keys: &mut [u128], sort: impl FnOnce(&mut [i64]) -> bo
     use fearless_simd::u32x8;
 
     // Four records are sixteen alternating low/high dwords. Keep only
-    // the low dwords if the other eight repeat the first two prefixes.
+    // the low dwords if the other eight repeat the same two prefixes.
     // A sign flip maps each unsigned packed rank to signed lane order.
     let words: &mut [u32] = bytemuck::cast_slice_mut(keys);
-    let prefix = u32x8::from_fn(s, |i| words[1 + 2 * (i & 1)]);
+    // Take the prefix from the far end so a differing tail is detected
+    // before the first block is overwritten.
+    let tail = &words[words.len() - 4..];
+    let prefix = u32x8::from_fn(s, |i| tail[1 + 2 * (i & 1)]);
     let bias = u32x8::from_fn(s, |i| ((i & 1) as u32) << 31);
     vqsort::sort_shared_prefix_words(s, words, prefix, bias, |words| {
         sort(bytemuck::cast_slice_mut(words))
@@ -229,7 +232,7 @@ fn short_enter<S: Simd, R: Record>(s: S, keys: &mut [R], order: Order) {
 fn compare_two<S: Simd, R: Record, const DESC: bool>(s: S, [left, right]: &mut [R; 2]) {
     let a = R::load::<S, u64x2<S>>(s, core::slice::from_ref(left));
     let b = R::load::<S, u64x2<S>>(s, core::slice::from_ref(right));
-    let (a, b) = exchange::<S, u64x2<S>, DESC>(a, b);
+    let (a, b) = exchange::<S, u64x2<S>, DESC, false>(a, b);
     R::store::<S, u64x2<S>>(a, core::slice::from_mut(left));
     R::store::<S, u64x2<S>>(b, core::slice::from_mut(right));
 }
@@ -278,7 +281,13 @@ fn broadcast<S: Simd, V: SimdInt<S, Element = u64>>(s: S, word: u128) -> V {
 // Both lanes of every record share a predicate. The even bits index
 // records; the odd bits are copies, so stable compaction cannot split one.
 #[inline(always)]
-fn before<S: Simd, V: SimdInt<S, Element = u64>, const KEY_ONLY: bool, const DESC: bool>(
+fn before<
+    S: Simd,
+    V: SimdInt<S, Element = u64>,
+    const KEY_ONLY: bool,
+    const DESC: bool,
+    const TILE: bool,
+>(
     a: V,
     b: V,
 ) -> V::Mask {
@@ -299,7 +308,12 @@ fn before<S: Simd, V: SimdInt<S, Element = u64>, const KEY_ONLY: bool, const DES
         };
         return V::Mask::from_bitmask(a.token(), if take_a { 3 } else { 0 });
     }
-    let strict = if DESC { a.simd_gt(b) } else { a.simd_lt(b) };
+    let (a, b) = if DESC { (b, a) } else { (a, b) };
+    let strict = if TILE && signed_tile::<S, V>() {
+        a.cast_signed().simd_lt(b.cast_signed())
+    } else {
+        a.simd_lt(b)
+    };
     if V::LEN == 8 {
         // Form the lexicographic result in the odd bits before
         // broadcasting it to both qwords of each record.
@@ -330,7 +344,7 @@ fn partition_left<S: Simd, V: SimdInt<S, Element = u64>, const KEY_ONLY: bool, c
     values: V,
 ) -> V::Mask {
     if V::LEN <= 2 {
-        return !before::<S, V, KEY_ONLY, DESC>(pivot, values);
+        return !before::<S, V, KEY_ONLY, DESC, false>(pivot, values);
     }
     let strict = if DESC {
         pivot.simd_gt(values)
@@ -357,8 +371,11 @@ fn repeat_lane<S: Simd, M: SimdMask<S>, const HIGH: bool>(mask: M) -> M::Ints {
 }
 
 #[inline(always)]
-fn exchange<S: Simd, V: SimdInt<S, Element = u64>, const DESC: bool>(a: V, b: V) -> (V, V) {
-    let earlier = before::<S, V, false, DESC>(a, b);
+fn exchange<S: Simd, V: SimdInt<S, Element = u64>, const DESC: bool, const TILE: bool>(
+    a: V,
+    b: V,
+) -> (V, V) {
+    let earlier = before::<S, V, false, DESC, TILE>(a, b);
     (earlier.select(a, b), earlier.select(b, a))
 }
 
@@ -418,31 +435,48 @@ fn base_case_rows<S: Simd, V: SimdInt<S, Element = u64>, R: Record, const DESC: 
 }
 
 #[inline(always)]
+fn signed_tile<S: Simd, V: SimdInt<S, Element = u64>>() -> bool {
+    V::LEN == 4 && S::u64s::LEN == 4
+}
+
+#[inline(always)]
 fn tile<S: Simd, V: SimdInt<S, Element = u64>, R: Record, const ROWS: usize, const DESC: bool>(
     s: S,
     keys: &mut [R],
 ) {
+    // Bias both qwords once on load and undo it on store. The two-record
+    // network can then compare signed lanes at every exchange.
+    let flip = |row: V| {
+        if signed_tile::<S, V>() {
+            row ^ V::splat(s, 1 << 63)
+        } else {
+            row
+        }
+    };
     let padding = if DESC { 0 } else { u128::MAX };
     macro_rules! memory {
         (load, $words:expr) => {
-            R::load::<S, V>(s, $words)
+            flip(R::load::<S, V>(s, $words))
         };
         (store, $row:expr, $words:expr) => {
-            R::store::<S, V>($row, $words)
+            R::store::<S, V>(flip($row), $words)
         };
         (load_n, $prefix:expr) => {
-            V::from_fn(s, |lane| {
+            flip(V::from_fn(s, |lane| {
                 let word = $prefix.get(lane / 2).map_or(padding, |key| key.word());
                 (word >> ((lane & 1) * 64)) as u64
-            })
+            }))
         };
         (store_n, $row:expr, $prefix:expr) => {
-            for (value, lanes) in $prefix.iter_mut().zip($row.as_slice().as_chunks::<2>().0) {
+            for (value, lanes) in $prefix
+                .iter_mut()
+                .zip(flip($row).as_slice().as_chunks::<2>().0)
+            {
                 *value = R::from_word(join(lanes[0], lanes[1]));
             }
         };
         (pad) => {
-            broadcast::<S, V>(s, padding)
+            flip(broadcast::<S, V>(s, padding))
         };
     }
     fairytile::base_case_networks!(
@@ -460,7 +494,7 @@ impl<S: Simd, V: SimdInt<S, Element = u64>, const DESC: bool> NetworkLanes<V>
 {
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn sort2(a: V, b: V) -> (V, V) {
-        exchange::<S, V, DESC>(a, b)
+        exchange::<S, V, DESC, true>(a, b)
     }
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn reverse_keys<const XOR: usize>(row: V) -> V {
@@ -505,7 +539,7 @@ fn lane_pair<S: Simd, V: SimdInt<S, Element = u64>, const RECORD_XOR: usize, con
     row: V,
 ) -> V {
     let mirrored = mirror::<S, V, RECORD_XOR>(row);
-    let (earlier, later) = exchange::<S, V, DESC>(row, mirrored);
+    let (earlier, later) = exchange::<S, V, DESC, true>(row, mirrored);
     let lower = record_layout::<S, V, RECORD_XOR>().1;
     V::Mask::from_bitmask(row.token(), lower).select(earlier, later)
 }
@@ -514,9 +548,9 @@ fn lane_pair<S: Simd, V: SimdInt<S, Element = u64>, const RECORD_XOR: usize, con
 fn median<S: Simd, V: SimdInt<S, Element = u64>, const DESC: bool>(a: V, b: V, c: V) -> V {
     // Highway's independent min/max chains avoid a serial compare-exchange
     // chain. XOR discards the two extrema without disturbing either qword.
-    let (first, last) = exchange::<S, V, DESC>(a, b);
-    let min = exchange::<S, V, DESC>(first, c).0;
-    let max = exchange::<S, V, DESC>(last, c).1;
+    let (first, last) = exchange::<S, V, DESC, false>(a, b);
+    let min = exchange::<S, V, DESC, false>(first, c).0;
+    let max = exchange::<S, V, DESC, false>(last, c).1;
     a ^ b ^ c ^ min ^ max
 }
 
@@ -558,6 +592,22 @@ fn pivot<
     keys: &[R],
     random: &mut State,
 ) -> Option<u128> {
+    // For a few leaf tiles one draw is enough to sample all three
+    // thirds. Avoid sorting a second, eight-record network for the pivot.
+    if V::LEN == 4 && keys.len() < 128 {
+        let step = keys.len() / 3;
+        let start = ((random.next() as u32 as u64 * step as u64) >> 32) as usize;
+        let a = keys[start].word();
+        let b = keys[start + step].word();
+        let c = keys[start + 2 * step].word();
+        let mid = a.min(b).max(c.min(a.max(b)));
+        let tied = if KEY_ONLY {
+            ((a ^ b) | (a ^ c)) >> 64 == 0
+        } else {
+            a == b && b == c
+        };
+        return (!tied || !all_equal::<S, V, R, KEY_ONLY>(s, keys, mid)).then_some(mid);
+    }
     const CHUNK: usize = 4;
     let width = V::LEN / 2;
     let gap = ((keys.as_ptr() as usize) / size_of::<R>()) & (CHUNK - 1);
