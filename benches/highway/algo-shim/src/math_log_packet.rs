@@ -91,14 +91,15 @@ macro_rules! implement {
         where
             V: SimdFloat<Avx512, Element = $t> + Avx512LogReduce,
         {
-            if OP < 4 { return $evaluate::<Avx512, V, OP>(x); }
-            if OP == 7 || OP == 11 {
-                return $module::vector_fast_log1p_avx512(x);
-            }
             match OP {
-                5 | 9 => $module::vector_fast_log_avx512::<V, 1>(x),
-                6 | 10 => $module::vector_fast_log_avx512::<V, 2>(x),
-                _ => $module::vector_fast_log_avx512::<V, 0>(x),
+                4 => $module::vector_fast_log_avx512::<V, 0>(x),
+                5 => $module::vector_fast_log_avx512::<V, 1>(x),
+                6 => $module::vector_fast_log_avx512::<V, 2>(x),
+                7 | 11 => $module::vector_fast_log1p_avx512(x),
+                8 => $module::vector_fast_log_positive_normal_avx512::<V, 0>(x),
+                9 => $module::vector_fast_log_positive_normal_avx512::<V, 1>(x),
+                10 => $module::vector_fast_log_positive_normal_avx512::<V, 2>(x),
+                _ => $evaluate::<Avx512, V, OP>(x),
             }
         }
 

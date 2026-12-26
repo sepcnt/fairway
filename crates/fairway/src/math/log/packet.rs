@@ -56,6 +56,20 @@ macro_rules! log_packets {
             fast_log_packet::<S, V, BASE, false>(x)
         }
 
+        /// Fast logarithm of positive normal lanes using native range
+        /// reduction. As in [`vector_fast_log_positive_normal`], other
+        /// inputs have unspecified results.
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[inline(always)]
+        pub fn vector_fast_log_positive_normal_avx512<V, const BASE: u8>(x: V) -> V
+        where
+            V: fearless_simd::SimdFloat<fearless_simd::Avx512, Element = $t>
+                + fairway_simd::x86::Avx512LogReduce,
+        {
+            let (mantissa, exponent) = x.log_reduce();
+            fast_log_poly::<fearless_simd::Avx512, V, BASE>(mantissa, exponent)
+        }
+
         /// Fast logarithm with native range reduction (0: natural, 1: binary,
         /// 2: decimal). The packet token proves the required CPU support.
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -66,8 +80,7 @@ macro_rules! log_packets {
                 + fairway_simd::x86::Avx512LogReduce,
         {
             use fearless_simd::{Avx512, prelude::*};
-            let (mantissa, exponent) = x.log_reduce();
-            let value = fast_log_poly::<Avx512, V, BASE>(mantissa, exponent);
+            let value = vector_fast_log_positive_normal_avx512::<V, BASE>(x);
             // GETEXP returns -inf for zero and +inf for +inf. GETMANT
             // gives a finite mantissa for both, so the polynomial already
             // yields the required result for all nonnegative non-NaNs.
@@ -87,8 +100,7 @@ macro_rules! log_packets {
                 + fairway_simd::x86::Avx512LogReduce,
         {
             let y = x + 1.0;
-            let (mantissa, exponent) = y.log_reduce();
-            let log = fast_log_poly::<fearless_simd::Avx512, V, 0>(mantissa, exponent);
+            let log = vector_fast_log_positive_normal_avx512::<V, 0>(y);
             if regular_log1p_packet::<fearless_simd::Avx512, V>(y) {
                 return log * (x / (y - 1.0));
             }
