@@ -280,7 +280,7 @@ impl<const S: usize> Accumulator<S> {
         let data = input.as_chunks::<16>().0;
         for s in 0..S {
             let mut stripe = self.stripe(aes, s);
-            stripe.absorb::<A, S>(aes, s, data);
+            stripe.absorb::<A, S, false>(aes, s, data);
             self.words[s] = stripe.words.map(|word| aes.bytes(word));
             self.delay[s] = stripe.delay.map(|word| aes.bytes(word));
         }
@@ -352,11 +352,7 @@ impl<const S: usize> Accumulator<S> {
                 words: words.each_ref().map(|x| aes.load(x)),
                 delay,
             };
-            let mut rest = data;
-            if WIDE && S == 1 && data.len() > STREAM / 16 {
-                rest = stripe.absorb_groups::<A, S, 6>(aes, s, rest);
-            }
-            stripe.absorb::<A, S>(aes, s, rest);
+            stripe.absorb::<A, S, WIDE>(aes, s, data);
             stripe.step(aes, Self::load_step(aes, s, pad.as_chunks::<16>().0));
             total = stripe.seal(aes, total, zero, rounds, |i| aes.load(&keys[i]));
         }
@@ -447,17 +443,24 @@ impl<W: Copy> Stripe<W> {
     }
 
     #[inline(always)]
-    fn absorb<A: Rounds<Word = W>, const S: usize>(
+    fn absorb<A: Rounds<Word = W>, const S: usize, const WIDE: bool>(
         &mut self,
         aes: A,
         stripe: usize,
         mut data: &[Block],
     ) {
         let step = 4 * S;
-        // Four steps amortize the strided loads for dual-stripe AES.
-        // NEON also has room for four steps in the single-stripe case.
+        // A contiguous stripe already keeps thirteen words live. Avoid
+        // unrolling it on backends with a smaller register file.
         if S == 2 || cfg!(target_arch = "aarch64") {
             data = self.absorb_groups::<A, S, 4>(aes, stripe, data);
+        } else if WIDE {
+            if data.len() > STREAM / 16 {
+                data = self.absorb_groups::<A, S, 6>(aes, stripe, data);
+            }
+        } else {
+            self.absorb_groups::<A, S, 1>(aes, stripe, data);
+            return;
         }
         data = self.absorb_groups::<A, S, 2>(aes, stripe, data);
         if data.len() >= step {
