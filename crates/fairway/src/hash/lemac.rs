@@ -208,35 +208,21 @@ impl<const S: usize> Accumulator<S> {
 
     #[inline(always)]
     fn absorb_tile<A: Rounds>(&mut self, aes: A, input: &[u8]) {
-        // Select the common one- and two-unit updates once, not once
-        // per stripe. Longer tiles use the regular loop (N = 0).
-        if input.len() == 2 * Self::STEP_BYTES {
-            self.absorb_steps::<A, 2>(aes, input);
-        } else if S == 2 && input.len() == 4 * Self::STEP_BYTES {
-            self.absorb_steps::<A, 4>(aes, input);
-        } else {
-            self.absorb_steps::<A, 0>(aes, input);
+        for s in 0..S {
+            self.absorb_stripe(aes, s, input);
         }
     }
 
     #[inline(always)]
-    fn absorb_steps<A: Rounds, const N: usize>(&mut self, aes: A, input: &[u8]) {
+    fn absorb_stripe<A: Rounds>(&mut self, aes: A, s: usize, input: &[u8]) {
         let data = input.as_chunks::<16>().0;
-        for s in 0..S {
-            let mut stripe = Self::stripe(aes, s, &self.words, Some(&self.delay));
-            if N == 0 {
-                stripe.absorb::<A, S, false>(aes, s, data);
-            } else {
-                for i in 0..N {
-                    stripe.step(aes, Self::load_step(aes, s, &data[i * 4 * S..]));
-                }
-            }
-            for (row, word) in self.words.iter_mut().zip(stripe.words) {
-                row[s] = aes.bytes(word);
-            }
-            for (row, word) in self.delay.iter_mut().zip(stripe.delay) {
-                row[s] = aes.bytes(word);
-            }
+        let mut stripe = Self::stripe(aes, s, &self.words, Some(&self.delay));
+        stripe.absorb::<A, S, false>(aes, s, data);
+        for (row, word) in self.words.iter_mut().zip(stripe.words) {
+            row[s] = aes.bytes(word);
+        }
+        for (row, word) in self.delay.iter_mut().zip(stripe.delay) {
+            row[s] = aes.bytes(word);
         }
     }
 
@@ -259,6 +245,44 @@ impl<const S: usize> Accumulator<S> {
             all(target_arch = "aarch64", target_endian = "little")
         ))]
         if let Some(aes) = fairway_simd::Aes::detect() {
+            // Four steps of both stripes together spill NEON registers.
+            // Elsewhere keep one feature dispatch for both stripes.
+            const SPLIT_PAIR: bool = cfg!(target_arch = "aarch64");
+
+            // Give each short update a fixed input size and keep the long
+            // tile loop's register saves out of its stack frame.
+            #[inline(never)]
+            fn fixed<const S: usize, const N: usize>(
+                accum: &mut Accumulator<S>,
+                aes: fairway_simd::Aes,
+                input: &[[u8; UNIT_PER_STRIPE]; N],
+                s: usize,
+            ) {
+                aes.vectorize(
+                    #[inline(always)]
+                    |aes| {
+                        if N == 4 && SPLIT_PAIR {
+                            accum.absorb_stripe(aes, s, input.as_flattened());
+                        } else {
+                            accum.absorb_tile(aes, input.as_flattened());
+                        }
+                    },
+                );
+            }
+
+            let stripes = input.as_chunks::<UNIT_PER_STRIPE>().0;
+            if let ([unit], []) = stripes.as_chunks::<S>() {
+                return fixed(self, aes, unit, 0);
+            }
+            if S == 2
+                && let ([pair], []) = stripes.as_chunks::<4>()
+            {
+                fixed(self, aes, pair, 0);
+                if SPLIT_PAIR {
+                    fixed(self, aes, pair, 1);
+                }
+                return;
+            }
             return aes.vectorize(
                 #[inline(always)]
                 |aes| self.absorb_with(aes, input),
