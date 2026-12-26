@@ -26,6 +26,31 @@ fn striped_hash_agrees_across_step_and_padding_boundaries() {
 }
 
 #[test]
+fn fragmented_updates_preserve_an_unfinished_unit() {
+    fn check<const S: usize, const F: bool>(key: LeMacKey<S, F>) {
+        let nonce = [11; 16];
+        let data = core::array::from_fn::<_, 2049, _>(|i| (i * 37 + i / 53) as u8);
+        let mut state = key.state();
+        let mut start = 0;
+        for size in [1, 31, 0, 127, 97, 255, 256, 257, 512] {
+            state.update(&data[start..start + size]);
+            start += size;
+            // Finalization borrows the prefix. Finish just short of, at,
+            // and just past the next whole unit, then keep appending.
+            let unit = 128 * S;
+            let next = (start / unit + 1) * unit;
+            for end in [next - 1, next, next + 1] {
+                let expected = key.hash_scalar(nonce, &data[..end]);
+                assert_eq!(state.finalize(&key, nonce, &data[start..end]), expected);
+            }
+        }
+    }
+    check(LeMacKey::<1>::new([7; 16]));
+    check(LeMacKey::<2>::new([7; 16]));
+    check(LeMacKey::<2, true>::public());
+}
+
+#[test]
 fn streaming_hash_preserves_delayed_words_across_tiles() {
     fn check<const S: usize>(data: &[u8]) {
         let key = LeMacKey::<S>::new([7; 16]);

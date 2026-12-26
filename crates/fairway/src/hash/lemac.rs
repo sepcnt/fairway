@@ -488,14 +488,15 @@ impl<const S: usize> LeMacState<S> {
                 return;
             }
             self.accum.absorb(&self.buffer[..Self::UNIT]);
-            self.filled = 0;
             input = &input[take..];
         }
-        let whole = input.len() / Self::UNIT * Self::UNIT;
-        self.accum.absorb(&input[..whole]);
-        let rest = &input[whole..];
-        self.buffer[..rest.len()].copy_from_slice(rest);
-        self.filled = rest.len();
+        if input.len() >= Self::UNIT {
+            let whole = input.len() / Self::UNIT * Self::UNIT;
+            self.accum.absorb(&input[..whole]);
+            input = &input[whole..];
+        }
+        self.buffer[..input.len()].copy_from_slice(input);
+        self.filled = input.len();
     }
 
     /// Reset the incremental state to an empty message with the given key.
@@ -519,7 +520,7 @@ impl<const S: usize> LeMacState<S> {
         let take = suffix.len().min(Self::UNIT - self.filled);
         let end = self.filled + take;
         buffer[self.filled..end].copy_from_slice(&suffix[..take]);
-        if end < Self::UNIT {
+        if take == suffix.len() {
             key.hash_from(Some(&self.accum), nonce, &buffer[..end])
         } else {
             let mut accum = self.accum;
