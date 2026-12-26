@@ -532,12 +532,14 @@ fn fast_short(
     } else {
         (*distance, *off16)
     };
-    let (history, tail) = output.split_at_mut(*pos);
-    let dst = tail.first_chunk_mut::<24>()?;
-    // Read only established history, even when the format permits the
-    // source to overlap these new literals. The checked path handles that.
-    let start = (history.len() + literal_len).checked_sub(next_distance)?;
-    let source = *history.get(start..)?.first_chunk::<16>()?;
+    // Only the bytes through the logical end of the match must already
+    // exist in the history. The rest of the window is discarded.
+    if next_distance < usize::from(advance) {
+        return None;
+    }
+    let start = (*pos + literal_len).checked_sub(next_distance)?;
+    let source = *output.get(start..)?.first_chunk::<16>()?;
+    let dst = output.get_mut(*pos..)?.first_chunk_mut::<24>()?;
     dst[..8].copy_from_slice(&literal);
     dst[literal_len..literal_len + 16].copy_from_slice(&source);
     *literals = &literals[literal_len..];
@@ -591,17 +593,14 @@ fn copy_match(output: &mut [u8], pos: &mut usize, distance: usize, mut len: usiz
     if distance == 0 || distance > *pos || len > output.len() - *pos {
         return None;
     }
-    // For short disjoint matches, a fixed-size copy removes the dynamic
-    // memcpy in the stock interior shape. Both windows stay within the
-    // current chunk; the source ends at or before the logical cursor.
-    if len <= 16 && distance >= 16 {
-        let (history, tail) = output.split_at_mut(*pos);
-        if let Some(dst) = tail.first_chunk_mut::<16>() {
-            let start = history.len() - distance;
-            *dst = *history[start..].first_chunk::<16>()?;
-            *pos += len;
-            return Some(());
-        }
+    // Only the logical match must be disjoint. The unused end of the
+    // window may overlap the destination; copy_within preserves the
+    // original bytes, and only len bytes become history.
+    if len <= 32 && distance >= len && output.len() - *pos >= 32 {
+        let start = *pos - distance;
+        output.copy_within(start..start + 32, *pos);
+        *pos += len;
+        return Some(());
     }
     // The match repeats its initial period. Each copied prefix is itself
     // valid history, so double the available run for overlapping matches.
@@ -665,18 +664,53 @@ mod tests {
     }
 
     #[test]
+    fn only_the_logical_part_of_a_short_match_needs_history() {
+        // One new literal and a 12-byte match at the previous offset.
+        // Distance 13 ends exactly at the old cursor; distance 12 needs
+        // the newly written literal and must use the general path.
+        for offset in [12, 13] {
+            let mut bytes = core::array::from_fn::<_, 48, _>(|i| i as u8);
+            let mut pos = 13;
+            let mut distance = offset;
+            let mut literals = &[0xab; 8][..];
+            let mut offsets = &[][..];
+            let handled = fast_short(
+                0xe1,
+                &mut offsets,
+                &mut literals,
+                &mut bytes,
+                &mut pos,
+                &mut distance,
+            );
+            if offset == 13 {
+                assert_eq!(handled, Some(()));
+                assert_eq!(pos, 26);
+                assert_eq!(bytes[13], 0xab);
+                assert_eq!(bytes[14..26], bytes[1..13]);
+            } else {
+                assert_eq!(handled, None);
+                assert_eq!(pos, 13);
+                assert_eq!(literals.len(), 8);
+                assert_eq!(bytes[13], 13);
+            }
+        }
+    }
+
+    #[test]
     fn overlapping_matches_repeat_the_original_period() {
-        for distance in [1, 2, 3, 7, 15, 16, 17, 31] {
-            for len in [0, 1, 15, 16, 17, 32, 131, 1025] {
-                let mut bytes = vec![0; distance + len];
-                for (i, byte) in bytes[..distance].iter_mut().enumerate() {
-                    *byte = i as u8 + 1;
-                }
-                let mut pos = distance;
-                copy_match(&mut bytes, &mut pos, distance, len).unwrap();
-                assert_eq!(pos, bytes.len());
-                for (i, &byte) in bytes.iter().enumerate() {
-                    assert_eq!(byte, (i % distance) as u8 + 1);
+        for distance in [1, 2, 3, 7, 13, 15, 16, 17, 31, 32, 33] {
+            for len in [0, 1, 13, 15, 16, 17, 31, 32, 33, 131, 1025] {
+                for space in [len, len.max(32)] {
+                    let mut bytes = vec![0; distance + space];
+                    for (i, byte) in bytes[..distance].iter_mut().enumerate() {
+                        *byte = i as u8 + 1;
+                    }
+                    let mut pos = distance;
+                    copy_match(&mut bytes, &mut pos, distance, len).unwrap();
+                    assert_eq!(pos, distance + len);
+                    for (i, &byte) in bytes[..pos].iter().enumerate() {
+                        assert_eq!(byte, (i % distance) as u8 + 1);
+                    }
                 }
             }
         }
