@@ -58,8 +58,18 @@ fn vector<S: Simd>(
     let mut written = 0;
     for row in &mut rows {
         let exp = |i| S::f32s::from_slice(s, &row[i * lanes..(i + 1) * lanes]).to_bits() >> 23u32;
-        // Truncating narrows discard the sign bit and preserve lane order.
-        let bytes = exp(0).narrow(exp(1)).narrow(exp(2).narrow(exp(3)));
+        let bytes = if S::u8s::LEN == 64 && cfg!(target_endian = "little") {
+            // Two-source permutations collect the low halfwords and then
+            // the low bytes in order, without stitching narrowed halves.
+            let words = |i| exp(i).bitcast::<S::u16s>();
+            let (lo, _) = words(0).deinterleave(words(1));
+            let (hi, _) = words(2).deinterleave(words(3));
+            lo.bitcast::<S::u8s>()
+                .deinterleave(hi.bitcast::<S::u8s>())
+                .0
+        } else {
+            exp(0).narrow(exp(1)).narrow(exp(2).narrow(exp(3)))
+        };
         let mask = bytes.simd_gt(threshold_vec);
         let (count, rest) = store(s, bytes, mask, output);
         written += count;
