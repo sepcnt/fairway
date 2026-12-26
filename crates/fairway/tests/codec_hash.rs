@@ -57,6 +57,27 @@ fn fragmented_updates_preserve_an_unfinished_unit() {
 }
 
 #[test]
+fn full_units_can_be_finalized_or_extended() {
+    let key = LeMacKey::<2>::new([7; 16]);
+    let nonce = [11; 16];
+    let data = core::array::from_fn::<_, 1537, _>(|i| (i * 37 + i / 53) as u8);
+    let mut state = key.state();
+    let mut used = 0;
+    for n in [256, 256, 256, 0, 256, 1, 512] {
+        state.update(&data[used..used + n]);
+        used += n;
+        assert_eq!(
+            state.finalize(&key, nonce, &[]),
+            key.hash(nonce, &data[..used])
+        );
+        assert_eq!(
+            state.finalize(&key, nonce, &data[used..]),
+            key.hash(nonce, &data)
+        );
+    }
+}
+
+#[test]
 fn streaming_hash_preserves_delayed_words_across_tiles() {
     fn check<const S: usize>(data: &[u8]) {
         let key = LeMacKey::<S>::new([7; 16]);

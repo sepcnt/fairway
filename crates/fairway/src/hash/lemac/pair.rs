@@ -8,6 +8,25 @@ const STEP: usize = Accumulator::<2>::STEP_BYTES;
 
 fearless_simd::kernel!(
     #[inline(always)]
+    pub(super) fn absorb_two<const S: usize>(
+        s: Avx512,
+        state: &mut Accumulator<S>,
+        first: &[u8; 2 * STEP],
+        second: &[u8; 2 * STEP],
+    ) {
+        let pair: AesPair = s.into();
+        let mut stripe = Stripe::paired(&state.words, Some(&state.delay));
+        for unit in [first, second] {
+            for step in unit.as_chunks::<STEP>().0 {
+                stripe.step(pair, Stripe::load_pair(step));
+            }
+        }
+        state.store_pair(stripe);
+    }
+);
+
+fearless_simd::kernel!(
+    #[inline(always)]
     pub(super) fn absorb_wide<const S: usize>(s: Avx512, state: &mut Accumulator<S>, input: &[u8]) {
         state.absorb_pair::<true>(s.into(), input);
     }
@@ -85,6 +104,11 @@ impl<const S: usize> Accumulator<S> {
                 stripe.absorb_pair::<WIDE>(pair, input);
             }
         }
+        self.store_pair(stripe);
+    }
+
+    #[inline(always)]
+    fn store_pair(&mut self, stripe: Stripe<AesPairBlock>) {
         for (row, word) in self.words.iter_mut().zip(stripe.words) {
             row.copy_from_slice(&word.halves());
         }

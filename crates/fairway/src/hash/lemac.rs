@@ -467,9 +467,32 @@ pub struct LeMacState<const STRIPES: usize = 2> {
 
 impl<const S: usize> LeMacState<S> {
     /// Append another part of the message.
-    #[inline]
+    #[inline(always)]
     pub fn update(&mut self, mut input: &[u8]) {
         let buffer = self.buffer.as_flattened_mut();
+        // Keep a single full update pending so consecutive units can share
+        // one load and store of the thirteen paired words. Other lengths
+        // flush the pending unit through the normal buffer path.
+        #[cfg(target_arch = "x86_64")]
+        if S == 2
+            && input.len() == buffer.len()
+            && (self.filled == 0 || self.filled == buffer.len())
+            && let fairytile::dispatch::Tier::Avx512(s) = fairytile::dispatch::Tier::best()
+        {
+            if self.filled == 0 {
+                buffer.copy_from_slice(input);
+                self.filled = buffer.len();
+            } else {
+                pair::absorb_two(
+                    s,
+                    &mut self.accum,
+                    buffer.first_chunk().unwrap(),
+                    input.first_chunk().unwrap(),
+                );
+                self.filled = 0;
+            }
+            return;
+        }
         if self.filled != 0 {
             let take = input.len().min(buffer.len() - self.filled);
             buffer[self.filled..self.filled + take].copy_from_slice(&input[..take]);
