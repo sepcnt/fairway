@@ -60,10 +60,11 @@ fn fragmented_updates_preserve_an_unfinished_unit() {
 fn full_units_can_be_finalized_or_extended() {
     let key = LeMacKey::<2>::new([7; 16]);
     let nonce = [11; 16];
-    let data = core::array::from_fn::<_, 1537, _>(|i| (i * 37 + i / 53) as u8);
+    let data = core::array::from_fn::<_, 3073, _>(|i| (i * 37 + i / 53) as u8);
     let mut state = key.state();
     let mut used = 0;
-    for n in [256, 256, 256, 0, 256, 1, 512] {
+    // Cover whole groups both with and without a pending single unit.
+    for n in [768, 256, 512, 256, 256, 256, 0, 256, 1, 512] {
         state.update(&data[used..used + n]);
         used += n;
         assert_eq!(

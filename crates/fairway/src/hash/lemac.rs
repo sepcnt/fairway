@@ -470,19 +470,23 @@ impl<const S: usize> LeMacState<S> {
     #[inline(always)]
     pub fn update(&mut self, mut input: &[u8]) {
         let buffer = self.buffer.as_flattened_mut();
-        // Keep a single full update pending so consecutive units can share
-        // one load and store of the thirteen paired words. Other lengths
-        // flush the pending unit through the normal buffer path.
+        // One complete unit can wait for the next update. With no pending
+        // bytes, consume larger, whole-unit updates directly from the caller.
         #[cfg(target_arch = "x86_64")]
         if S == 2
-            && input.len() == buffer.len()
-            && (self.filled == 0 || self.filled == buffer.len())
+            && !input.is_empty()
+            && input.len().is_multiple_of(buffer.len())
             && let fairytile::dispatch::Tier::Avx512(s) = fairytile::dispatch::Tier::best()
         {
             if self.filled == 0 {
+                if input.len() > buffer.len() {
+                    return pair::absorb_wide(s, &mut self.accum, input);
+                }
                 buffer.copy_from_slice(input);
                 self.filled = buffer.len();
-            } else {
+                return;
+            }
+            if self.filled == buffer.len() && input.len() == buffer.len() {
                 pair::absorb_two(
                     s,
                     &mut self.accum,
@@ -490,8 +494,8 @@ impl<const S: usize> LeMacState<S> {
                     input.first_chunk().unwrap(),
                 );
                 self.filled = 0;
+                return;
             }
-            return;
         }
         if self.filled != 0 {
             let take = input.len().min(buffer.len() - self.filled);
