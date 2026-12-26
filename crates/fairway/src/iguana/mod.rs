@@ -82,21 +82,32 @@ impl Workspace {
 }
 
 #[derive(Clone)]
-struct ChunkPool(Option<Arc<rayon::ThreadPool>>);
+enum ChunkPool {
+    Caller,
+    Scoped,
+    Retained(Arc<rayon::ThreadPool>),
+}
 
 impl ChunkPool {
     fn new(workers: usize) -> Option<Self> {
         let helpers = workers.checked_sub(1)?;
-        // On macOS, newly scoped helpers sustain parallelism across short
-        // decode batches where waking the retained pool can leave cores idle.
-        if helpers == 0 || cfg!(target_os = "macos") {
-            return Some(Self(None));
+        if helpers == 0 {
+            return Some(Self::Caller);
         }
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(helpers)
-            .build()
-            .ok()
-            .map(|pool| Self(Some(Arc::new(pool))))
+        // On macOS fresh helpers keep cores active across short decode batches.
+        if cfg!(target_os = "macos") {
+            return Some(Self::Scoped);
+        }
+        match rayon::ThreadPoolBuilder::new().num_threads(helpers).build() {
+            Ok(pool) => Some(Self::Retained(Arc::new(pool))),
+            Err(error) => {
+                // Threadless hosts can still process the identical chunk stream.
+                // Preserve allocation and other startup errors for the caller.
+                use std::{error::Error, io};
+                let cause = error.source()?.downcast_ref::<io::Error>()?;
+                (cause.kind() == io::ErrorKind::Unsupported).then_some(Self::Caller)
+            }
+        }
     }
 
     // The calling thread is one of the requested workers. Only handing out the
@@ -117,15 +128,15 @@ impl ChunkPool {
             }
         };
         let (caller, helpers) = workers.split_first_mut()?;
-        if let Some(pool) = &self.0 {
-            pool.in_place_scope(|scope| {
+        match self {
+            Self::Caller => drain(caller),
+            Self::Retained(pool) => pool.in_place_scope(|scope| {
                 for helper in helpers {
                     scope.spawn(|_| drain(helper));
                 }
                 drain(caller);
-            });
-        } else {
-            std::thread::scope(|scope| {
+            }),
+            Self::Scoped => std::thread::scope(|scope| {
                 for helper in helpers {
                     if std::thread::Builder::new()
                         .spawn_scoped(scope, || drain(helper))
@@ -135,7 +146,7 @@ impl ChunkPool {
                     }
                 }
                 drain(caller);
-            });
+            }),
         }
         pending.into_inner().unwrap().map(|_| ())
     }
