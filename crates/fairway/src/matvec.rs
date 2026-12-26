@@ -76,6 +76,36 @@ fn write_rows<A, B, R: Copy>(
         return;
     }
 
+    // Specialize small rows, then groups of eight with or without a
+    // separate bias column. Share the vector loads across rows.
+    macro_rules! fixed_rows {
+        ($($n:literal),+) => {
+            match vector.len() {
+                $($n => {
+                    let v = &vector[..$n];
+                    for (dst, row) in output.iter_mut().zip(matrix.as_chunks::<$n>().0) {
+                        *dst = dot(row, v);
+                    }
+                    true
+                })+
+                _ => false,
+            }
+        };
+    }
+    if size_of::<R>() >= 4
+        && fixed_rows!(
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 31, 32, 39, 40, 47, 48,
+            55, 56, 63, 64
+        )
+    {
+        if let Some(bias) = bias {
+            for (dst, bias) in output.iter_mut().zip(bias) {
+                *dst = add(*dst, bias);
+            }
+        }
+        return;
+    }
+
     let rows = matrix.chunks_exact(vector.len());
     match bias {
         Some(bias) => {

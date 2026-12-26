@@ -145,6 +145,16 @@ fn dot_and_matvec_cover_partial_and_empty_rows() {
             None,
         )
         .unwrap();
+        let mut biased = [0.0; 3];
+        let bias = [0.25, -1.0, 0.5];
+        matvec::f32(
+            &data[..3 * cols],
+            &v[..cols],
+            Some(&bias),
+            &mut biased,
+            None,
+        )
+        .unwrap();
         for row in 0..3 {
             let start = row * cols;
             let expected: f32 = data[start..]
@@ -153,6 +163,7 @@ fn dot_and_matvec_cover_partial_and_empty_rows() {
                 .map(|(x, y)| x * y)
                 .sum();
             assert_eq!(actual[row], expected);
+            assert_eq!(biased[row], expected + bias[row]);
             assert_eq!(dot::f32(&data[start..], &v[..cols]), expected);
             assert_eq!(actual64[row], f64::from(expected));
             assert_eq!(

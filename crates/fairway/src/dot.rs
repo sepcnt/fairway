@@ -58,13 +58,18 @@ macro_rules! dot_kernel {
                 return (load(a) * load(b)).reduce_sum();
             }
             let zero = S::$lanes::splat(s, 0 as $name);
-            let load = |x: &[$name]| S::$lanes::from_slice(s, &x[..lanes]);
+            // Keep tail loads inside the selected target, even when MatVec
+            // inlines many row widths into the same function.
+            #[inline(always)]
+            fn load<S: Simd>(s: S, x: &[$name]) -> S::$lanes {
+                S::$lanes::from_slice(s, &x[..S::$lanes::LEN])
+            }
             let mut sums = [zero; 4];
             let (mut x, mut y) = (a, b);
             while x.len() >= 4 * lanes {
                 for (i, sum) in sums.iter_mut().enumerate() {
                     let offset = i * lanes;
-                    *sum = ($mac)(load(&x[offset..]), load(&y[offset..]), *sum);
+                    *sum = ($mac)(load(s, &x[offset..]), load(s, &y[offset..]), *sum);
                 }
                 x = &x[4 * lanes..];
                 y = &y[4 * lanes..];
@@ -74,7 +79,7 @@ macro_rules! dot_kernel {
                 if x.len() < lanes {
                     break;
                 }
-                sums[0] = ($mac)(load(x), load(y), sums[0]);
+                sums[0] = ($mac)(load(s, x), load(s, y), sums[0]);
                 x = &x[lanes..];
                 y = &y[lanes..];
             }
@@ -84,8 +89,8 @@ macro_rules! dot_kernel {
                 let start = a.len() - lanes;
                 let skip = S::$indices::splat(s, (lanes - x.len()) as _);
                 let keep = S::$indices::from_fn(s, |i| i as _).simd_ge(skip);
-                let u = keep.select(load(&a[start..]), zero);
-                let v = keep.select(load(&b[start..]), zero);
+                let u = keep.select(load(s, &a[start..]), zero);
+                let v = keep.select(load(s, &b[start..]), zero);
                 sums[1] = ($mac)(u, v, sums[1]);
             }
             let [a, b, c, d] = sums;
@@ -418,6 +423,11 @@ pub(crate) fn f32_bf16_vector<S: fairway_simd::Native>(s: S, a: &[f32], b: &[Bf1
 #[cfg(feature = "half")]
 #[inline(always)]
 fn split_bf16<S: fairway_simd::Native>(s: S, input: &[u16]) -> (S::f32s, S::f32s) {
+    // On 128-bit packets the two widening shifts also handle a short
+    // final packet without extracting alternating halfwords.
+    if S::u16s::LEN == 8 {
+        return promote_bf16(s, input);
+    }
     // For two packed inputs only the product pairing matters. Extract
     // alternating values without widening or permuting either packet.
     let pairs = s.load_u16_prefix(input).bitcast::<S::u32s>();
