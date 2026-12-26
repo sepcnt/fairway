@@ -1,6 +1,8 @@
 //! Select children from branch separators; batched descent prefetches the next level.
-use crate::btree::{Branch, BranchWord, Children, Leaf, Slots, TreeKey};
-use crate::btree::{TreeValue, leaf::search::leaf_locate};
+use crate::btree::{
+    Branch, BranchWord, Children, Leaf, Slots, TreeKey, TreeValue,
+    leaf::search::{count_le, leaf_locate},
+};
 use fearless_simd::prelude::*;
 
 pub(in crate::btree) enum BranchTarget<S: Simd> {
@@ -26,9 +28,8 @@ impl<S: Simd> BranchTarget<S> {
         &self,
         branch: &Branch<K>,
     ) -> usize {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if let Self::Word64(key) = *self
-            && matches!(key.token().level(), fearless_simd::Level::Avx2(_))
+            && S::i64s::LEN == 4
         {
             let words = K::Word::lanes64(&branch.separators).expect("64-bit separators");
             let [a, b, c, d] = words.as_chunks::<4>().0 else {
@@ -81,8 +82,7 @@ impl<S: Simd> BranchTarget<S> {
                         .to_bitmask();
                     return (lo | (hi << 8) | (1 << 16)).trailing_zeros() as usize;
                 }
-                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-                if matches!(key.token().level(), fearless_simd::Level::Avx2(_)) {
+                if S::i64s::LEN == 4 {
                     if HALF {
                         // The middle separator proves the rank in one half.
                         let start = usize::from(words[7] <= key.as_slice()[0]) * 8;
@@ -114,6 +114,9 @@ fn prefetch_children<K: TreeKey>(branch: &Branch<K>) {
 
 #[inline(always)]
 fn rank_words<S: Simd, V: SimdInt<S>>(words: &[V::Element], key: V) -> usize {
+    if S::u8s::LEN == 16 {
+        return count_le(words, key);
+    }
     count_words(key, words, |row, bound| row.simd_le(bound))
 }
 

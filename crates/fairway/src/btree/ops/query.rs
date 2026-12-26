@@ -35,7 +35,7 @@ pub(in crate::btree) fn get<K: TreeKey, V: TreeValue>(
 }
 
 #[inline(always)]
-fn visit<'a, K: TreeKey, S: Simd, const BATCH: bool, const PREFIX: bool, const QUERIES: usize>(
+fn visit<'a, K: TreeKey, S: Simd, const GROUP: bool, const PREFIX: bool, const QUERIES: usize>(
     s: S,
     root: &'a Root<K>,
     keys: &[K],
@@ -54,8 +54,7 @@ fn visit<'a, K: TreeKey, S: Simd, const BATCH: bool, const PREFIX: bool, const Q
         }
         Root::Branch(branch) => {
             let mut rest = keys;
-            if BATCH {
-                // Keep more independent borrowed leaves in flight on the plain batch path.
+            if GROUP {
                 let (groups, tail) = keys.as_chunks::<QUERIES>();
                 rest = tail;
                 for group in groups {
@@ -76,8 +75,8 @@ fn visit<'a, K: TreeKey, S: Simd, const BATCH: bool, const PREFIX: bool, const Q
     }
 }
 
-// Group only wide visitor queries. Keep the existing batch API's inlined
-// descent, which lets the compiler schedule leaf and output work together.
+// Only wide visitors call this out of line. Inline batch descent to let
+// the compiler schedule leaf and output work together.
 #[inline(never)]
 fn visit_find_group<'a, K: TreeKey, S: Simd>(
     s: S,
@@ -113,7 +112,7 @@ fn visit_find_requests<'a, K: TreeKey, S: Simd, const BATCH: bool>(
             }
         }
     }
-    visit::<K, _, BATCH, true, 8>(s, root, tail, emit);
+    visit_requests::<K, _, BATCH, true>(s, root, tail, emit);
 }
 
 pub(in crate::btree) fn find<'a, K: TreeKey, V: TreeValue + 'a, const BATCH: bool>(
@@ -126,18 +125,11 @@ pub(in crate::btree) fn find<'a, K: TreeKey, V: TreeValue + 'a, const BATCH: boo
         simd => {
             s.vectorize(#[inline(always)] || {
                 visit_find_requests::<K, _, BATCH>(s, root, keys, #[inline(always)] |leaf, key| {
-                    // The AVX2 membership mask reduces in this target scope
-                    // only if the leaf operation stays in the query loop.
-                    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-                    if BATCH && matches!(s.level(), fearless_simd::Level::Avx2(_))
-                    {
-                        f(match leaf {
-                            Some(leaf) => find_value::<K, V, _>(s, leaf, key),
-                            None => None,
-                        });
-                        return;
-                    }
-                    f(leaf.and_then(|leaf| find_value::<K, V, _>(s, leaf, key)));
+                    // Keep the leaf operation in this target-feature scope.
+                    f(match leaf {
+                        Some(leaf) => find_value::<K, V, _>(s, leaf, key),
+                        None => None,
+                    });
                 })
             });
             true
@@ -147,26 +139,19 @@ pub(in crate::btree) fn find<'a, K: TreeKey, V: TreeValue + 'a, const BATCH: boo
 }
 
 #[inline(always)]
-fn visit_bound_requests<'a, K: TreeKey, S: Simd, const BATCH: bool>(
+fn visit_requests<'a, K: TreeKey, S: Simd, const BATCH: bool, const PREFIX: bool>(
     s: S,
     root: &'a Root<K>,
     keys: &[K],
-    has_values: bool,
     emit: impl FnMut(Option<&'a Leaf>, u64),
 ) {
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    let _ = has_values;
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if !BATCH
-        && has_values
-        && size_of::<K::Word>() == 8
-        && matches!(s.level(), fearless_simd::Level::Avx2(_))
-    {
-        // Match the established narrow batch route for independent requests.
-        visit::<K, _, true, false, 16>(s, root, keys, emit);
-        return;
+    // Overlap independent descents before emitting answers in request order.
+    // Wide routes and explicit batch APIs keep their eight-query schedule.
+    if !BATCH && !wide_routing(s) {
+        visit::<K, _, true, PREFIX, 16>(s, root, keys, emit);
+    } else {
+        visit::<K, _, BATCH, PREFIX, 8>(s, root, keys, emit);
     }
-    visit::<K, _, BATCH, false, 8>(s, root, keys, emit);
 }
 
 pub(in crate::btree) fn bounds<
@@ -205,7 +190,7 @@ pub(in crate::btree) fn bounds<
                         }
                     }
                 }
-                visit_bound_requests::<K, _, BATCH>(s, root, tail, size_of::<V>() != 0, #[inline(always)] |leaf, key| {
+                visit_requests::<K, _, BATCH, false>(s, root, tail, #[inline(always)] |leaf, key| {
                     let slot = match leaf {
                         Some(leaf) => leaf_bound::<K, V, _>(s, leaf, key, UPPER),
                         None => 0,

@@ -80,3 +80,27 @@ fn bounds_across_splits_and_packed_widths() {
         }
     }
 }
+
+#[test]
+fn grouped_visitors_preserve_order_across_levels_and_tail() {
+    // One more leaf than fits under two full levels of set branches.
+    let keys: Vec<_> = (1..=17 * 17 * 244 + 1).map(|i| i * 10u64).collect();
+    let set = BTreeSet::build(&keys);
+    let map = BTreeMap::build_columns(&keys, &keys, 1.0);
+    let mut queries = vec![u64::MAX, 0, keys[244] - 1];
+    for &k in keys.iter().rev().step_by(244 * 17) {
+        queries.extend([k + 1, k, k - 1]);
+    }
+    let mut upper = Vec::new();
+    set.visit_upper_bounds(&queries, |v| upper.push(v));
+    let mut found = Vec::new();
+    map.visit_find_values(&queries, |v| found.push(v.copied()));
+    let expected_upper = queries
+        .iter()
+        .map(|q| keys.get(keys.partition_point(|k| k <= q)).copied());
+    let expected_found = queries
+        .iter()
+        .map(|q| keys.binary_search(q).ok().map(|j| keys[j]));
+    assert!(upper.into_iter().eq(expected_upper));
+    assert!(found.into_iter().eq(expected_found));
+}

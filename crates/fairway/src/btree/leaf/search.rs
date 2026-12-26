@@ -222,17 +222,23 @@ fn rank_aligned_48_halfwords(s: fearless_simd::Avx512, leaf: &Leaf, offset: u16)
 
 #[inline(always)]
 fn rank_48_halfwords<S: Simd>(s: S, payload: &[u16], offset: u16) -> usize {
-    // Each lane counts at most six matches on 128-bit SIMD. The sum
-    // fits in a byte, so reducing the byte view is exact on either endian.
     if !48usize.is_multiple_of(S::u16s::LEN) {
         return rank_padded::<_, S::u16s>(s, payload, 48, offset);
     }
-    let threshold = S::u16s::splat(s, offset);
-    let mut counts = S::i16s::splat(s, 0);
-    for row in payload[..48].chunks_exact(S::u16s::LEN) {
-        counts -= S::u16s::from_slice(s, row).simd_le(threshold).to_vector();
+    count_le(&payload[..48], S::u16s::splat(s, offset))
+}
+
+// For short columns of whole vectors, count all-ones masks in the lanes
+// instead of extracting a bitmask per row. At most 64 matches in total,
+// so summing the byte view is exact on either endian.
+#[inline(always)]
+pub(in crate::btree) fn count_le<S: Simd, V: SimdInt<S>>(words: &[V::Element], key: V) -> usize {
+    let s = key.token();
+    let mut counts = V::Mask::splat(s, false).to_vector();
+    for row in words.chunks_exact(V::LEN) {
+        counts -= V::from_slice(s, row).simd_le(key).to_vector();
     }
-    counts.bitcast::<S::u8s>().reduce_sum() as usize
+    counts.to_bytes().reduce_sum() as usize
 }
 
 // The key slots after len are padded with the unsigned maximum. The caller
@@ -262,6 +268,9 @@ where
     let threshold = V::splat(s, offset);
     let remainder = capacity % V::LEN;
     let covered = capacity - remainder;
+    if S::u8s::LEN == 16 && remainder == 0 {
+        return start + count_le(&payload[..covered], threshold);
+    }
     let mut total = 0;
     if V::LEN == 32 && core::mem::size_of::<V::Element>() == 2 {
         // Pair two 32-bit masks; their lanes are independent and disjoint.
