@@ -38,17 +38,18 @@ macro_rules! walk {
     (@ prev, $tree:ident, $sum:ident) => {$sum=$tree.iter().previous($sum, |a,(k,v)|a+(k as u64+v as u64))};
     (@ caller, $tree:ident, $sum:ident) => {$sum=$tree.iter().caller($sum, |a,(k,v)|a+(k as u64+v as u64))};
     (@ oldtarget, $tree:ident, $sum:ident) => {$sum=$tree.iter().oldtarget($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ joined, $tree:ident, $sum:ident) => {$sum=$tree.iter().joined($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ lead, $tree:ident, $sum:ident) => {$sum=$tree.iter().lead($sum, |a,(k,v)|a+(k as u64+v as u64))};
-    (@ direct, $tree:ident, $sum:ident) => {$sum=$tree.iter().direct($sum, |a,(k,v)|a+(k as u64+v as u64))};
+    (@ outer, $tree:ident, $sum:ident) => {$sum=$tree.iter().outer($sum, |a,(k,v)|a+(k as u64+v as u64))};
+    (@ acc, $tree:ident, $sum:ident) => {$sum=$tree.iter().acc($sum, |a,(k,v)|a+(k as u64+v as u64))};
+    (@ sum, $tree:ident,$sum:ident)=>{$sum+=$tree.iter().map(|(k,v)|k as u64+v as u64).sum::<u64>()};
+    (@ byref,$tree:ident,$sum:ident)=>{let _=$tree.iter().fold(&mut $sum,|p,(k,v)|{*p+=k as u64+v as u64;p});};
     (@ visit, $tree:ident, $sum:ident) => {$tree.iter().for_each(|(k,v)|$sum+=k as u64+v as u64)};
     (@ full, $tree:ident, $sum:ident) => {fairytile::select_simd!(s, simd=>s.vectorize(#[inline(always)] || {walk!(@ next,$tree,$sum);}), scalar=>{walk!(@ next,$tree,$sum);})};
 }
 
-time("walk",n,&[walk!(tree_map,fold),walk!(tree_map,prev),walk!(tree_map,caller),walk!(tree_map,visit),walk!(tree_map,joined),walk!(tree_map,lead),walk!(tree_map,direct)],n*passes);
+time("walk",n,&[walk!(tree_map,fold),walk!(tree_map,prev),walk!(tree_map,visit),walk!(tree_map,outer),walk!(tree_map,acc),walk!(tree_map,sum),walk!(tree_map,byref)],n*passes);
 let narrow:Vec<u32>=keys.iter().map(|&v|v as u32).collect();
 let vs:Vec<u64>=values.iter().map(|&v|v as u64).collect();
 let nm=tree::BTreeMap::build_columns(&narrow,&vs,1.0);
-time("u64",n,&[walk!(nm,fold),walk!(nm,prev),walk!(nm,visit),walk!(nm,joined),walk!(nm,lead),walk!(nm,direct)],n*passes);
+time("u64",n,&[walk!(nm,fold),walk!(nm,visit),walk!(nm,outer),walk!(nm,acc),walk!(nm,sum),walk!(nm,byref)],n*passes);
     }
 }
