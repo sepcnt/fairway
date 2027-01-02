@@ -6,7 +6,7 @@ use super::{
 };
 use std::alloc::Allocator;
 
-pub(super) fn match_keys<A: Allocator>(
+pub(super) fn match_keys<A: Allocator + Clone>(
     candidates: &[[u32; 2]],
     bucket_count: usize,
     bucket_width: usize,
@@ -29,7 +29,7 @@ pub(super) fn match_keys<A: Allocator>(
     }
 }
 
-fn match_keys_at<const WIDTH: usize, A: Allocator>(
+fn match_keys_at<const WIDTH: usize, A: Allocator + Clone>(
     candidates: &[[u32; 2]],
     bucket_count: usize,
     bucket_width: usize,
@@ -47,9 +47,19 @@ fn match_keys_at<const WIDTH: usize, A: Allocator>(
         if WIDTH == 1 && bucket_count <= (u32::MAX / 2) as usize {
             return local_search_single(candidates, bucket_count, alloc);
         }
-        let mut owners = AlignedSlots::new_in(slot_count, FREE, alloc);
-        let mut fill = vec![0u32; if WIDTH == 1 { 0 } else { bucket_count }];
-        let roots = greedy_misses::<WIDTH>(candidates, bucket_width, &mut owners, &mut fill);
+        let mut owners = AlignedSlots::new_in(slot_count, FREE, alloc.clone());
+        let mut fill = crate::filled_in(
+            0u32,
+            if WIDTH == 1 { 0 } else { bucket_count },
+            alloc.clone(),
+        );
+        let roots = greedy_misses::<WIDTH, _>(
+            candidates,
+            bucket_width,
+            &mut owners,
+            &mut fill,
+            alloc.clone(),
+        );
         if !roots.is_empty() {
             if WIDTH == 1 {
                 local_search::<WIDTH>(
@@ -59,6 +69,7 @@ fn match_keys_at<const WIDTH: usize, A: Allocator>(
                     &mut owners,
                     &mut [],
                     || 0,
+                    alloc,
                 )?;
             } else {
                 let engine = crate::random::AesCtrEngine::deterministic();
@@ -70,20 +81,32 @@ fn match_keys_at<const WIDTH: usize, A: Allocator>(
                     &mut owners,
                     &mut fill,
                     || rng.next_u64() as usize,
+                    alloc,
                 )?;
             }
         }
         return Some((owners, roots.len()));
     }
-    let mut owners = AlignedSlots::new_in(slot_count, FREE, alloc);
+    let mut owners = AlignedSlots::new_in(slot_count, FREE, alloc.clone());
     let mut roots = if placement == Placement::HopcroftKarp {
         // Layered matching needs the unmatched keys, not the per-key
         // assignment array required by the min-cost solver.
-        let mut fill = vec![0u32; if WIDTH == 1 { 0 } else { bucket_count }];
-        greedy_misses::<WIDTH>(candidates, bucket_width, &mut owners, &mut fill)
+        let mut fill = crate::filled_in(
+            0u32,
+            if WIDTH == 1 { 0 } else { bucket_count },
+            alloc.clone(),
+        );
+        greedy_misses::<WIDTH, _>(
+            candidates,
+            bucket_width,
+            &mut owners,
+            &mut fill,
+            alloc.clone(),
+        )
     } else {
-        let mut assignment = vec![FREE; candidates.len()];
-        let mut fill = vec![0; if WIDTH == 2 { 0 } else { bucket_count }];
+        let mut assignment = crate::filled_in(FREE, candidates.len(), alloc.clone());
+        let mut fill =
+            crate::filled_in(0, if WIDTH == 2 { 0 } else { bucket_count }, alloc.clone());
         let (pairs, flat) = if WIDTH == 2 {
             (owners.as_chunks_mut::<2>().0, &mut [][..])
         } else {
@@ -119,7 +142,7 @@ fn match_keys_at<const WIDTH: usize, A: Allocator>(
         for (key, (&[primary, _], assigned)) in candidates.iter().zip(&mut assignment).enumerate() {
             place(key, primary as usize, assigned);
         }
-        let mut roots = Vec::new();
+        let mut roots = Vec::new_in(alloc.clone());
         for (key, (&[_, secondary], assigned)) in candidates.iter().zip(&mut assignment).enumerate()
         {
             if *assigned == FREE && !place(key, secondary as usize, assigned) {
@@ -137,10 +160,10 @@ fn match_keys_at<const WIDTH: usize, A: Allocator>(
         return Some((owners, greedy_remaining));
     };
     let greedy_remaining = roots.len();
-    let mut layer = vec![FREE; candidates.len()];
-    let mut queue = Vec::new();
-    let mut path = Vec::new();
-    let mut chain = Vec::new();
+    let mut layer = crate::filled_in(FREE, candidates.len(), alloc.clone());
+    let mut queue = Vec::new_in(alloc.clone());
+    let mut path = Vec::new_in(alloc.clone());
+    let mut chain = Vec::new_in(alloc);
     while !roots.is_empty() {
         layer.fill(FREE);
         queue.clear();
@@ -200,7 +223,7 @@ fn augment_chain(
     candidates: &[[u32; 2]],
     layer: &mut [u32],
     owners: &mut [u32],
-    chain: &mut Vec<(u32, u32)>,
+    chain: &mut Vec<(u32, u32), impl Allocator>,
 ) -> bool {
     for first in candidates[root as usize] {
         chain.clear();
@@ -246,7 +269,7 @@ fn augment<const WIDTH: usize>(
     width: usize,
     layer: &mut [u32],
     owners: &mut [u32],
-    path: &mut Vec<Frame>,
+    path: &mut Vec<Frame, impl Allocator>,
 ) -> bool {
     let width = if WIDTH == 0 { width } else { WIDTH };
     path.clear();
@@ -294,12 +317,13 @@ fn augment<const WIDTH: usize>(
 
 /// Greedily fill primary buckets in key order, then revisit only primary
 /// misses in the same order. LocalSearch does not need reverse assignments.
-fn greedy_misses<const WIDTH: usize>(
+fn greedy_misses<const WIDTH: usize, A: Allocator>(
     candidates: &[[u32; 2]],
     width: usize,
     owners: &mut [u32],
     fill: &mut [u32],
-) -> Vec<u32> {
+    alloc: A,
+) -> Vec<u32, A> {
     let mut place = |key: u32, bucket: usize| {
         if WIDTH == 1 {
             let owner = &mut owners[bucket];
@@ -318,7 +342,7 @@ fn greedy_misses<const WIDTH: usize>(
         }
         true
     };
-    let mut misses = Vec::new();
+    let mut misses = Vec::new_in(alloc);
     for (key, &[primary, _]) in candidates.iter().enumerate() {
         if !place(key as u32, primary as usize) {
             misses.push(key as u32);
@@ -335,13 +359,15 @@ fn local_search<const WIDTH: usize>(
     owners: &mut [u32],
     fill: &mut [u32],
     mut next_slot: impl FnMut() -> usize,
+    alloc: impl Allocator,
 ) -> Option<()> {
     let bucket_count = owners.len() / width;
     // A bucket acquires its first positive label only when full and
     // stays full on eviction. Reuse the cursor as width + label.
     // With width >= 2, width + 2*(bucket_count - 1) fits in the table's
     // u32 slot bound. Singletons have no cursor.
-    let mut single_labels = vec![0_usize; if WIDTH == 1 { bucket_count } else { 0 }];
+    let mut single_labels =
+        crate::filled_in(0_usize, if WIDTH == 1 { bucket_count } else { 0 }, alloc);
     let max_label = bucket_count.saturating_sub(1).max(1);
     let mut moves_left = candidates.len().saturating_mul(128).saturating_add(10_000);
     for &root in roots {
@@ -392,7 +418,7 @@ fn local_search<const WIDTH: usize>(
 }
 
 #[inline(never)]
-fn local_search_single<A: Allocator>(
+fn local_search_single<A: Allocator + Clone>(
     candidates: &[[u32; 2]],
     bucket_count: usize,
     alloc: A,
@@ -403,13 +429,14 @@ fn local_search_single<A: Allocator>(
         owner: u32,
     }
 
-    let mut rows = vec![
+    let mut rows = crate::filled_in(
         Bucket {
             label: 0,
-            owner: FREE
-        };
-        bucket_count
-    ];
+            owner: FREE,
+        },
+        bucket_count,
+        alloc.clone(),
+    );
     let mut insert = |bucket: u32, key: u32| {
         let owner = &mut rows[bucket as usize].owner;
         if *owner != FREE {
@@ -418,7 +445,7 @@ fn local_search_single<A: Allocator>(
         *owner = key;
         true
     };
-    let mut roots = Vec::new();
+    let mut roots = Vec::new_in(alloc.clone());
     for (key, &[primary, _]) in candidates.iter().enumerate() {
         if !insert(primary, key as u32) {
             roots.push(key as u32);

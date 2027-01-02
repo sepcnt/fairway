@@ -13,6 +13,7 @@ mod key;
 mod leaf;
 mod map;
 mod ops;
+mod paths;
 mod projections;
 mod set;
 mod shared;

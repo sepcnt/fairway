@@ -12,6 +12,7 @@ use std::{
 #[derive(Default)]
 struct Tracking {
     live: AtomicUsize,
+    peak: AtomicUsize,
     calls: AtomicUsize,
 }
 
@@ -20,7 +21,8 @@ struct Tracking {
 unsafe impl Allocator for Tracking {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         let memory = System.allocate(layout)?;
-        self.live.fetch_add(layout.size(), Relaxed);
+        let before = self.live.fetch_add(layout.size(), Relaxed);
+        self.peak.fetch_max(before + layout.size(), Relaxed);
         self.calls.fetch_add(1, Relaxed);
         Ok(memory)
     }
@@ -141,4 +143,100 @@ fn ips4o_uses_the_supplied_allocator_for_every_phase() {
         assert!(alloc.calls.load(Relaxed) > count);
         assert_eq!(alloc.live.load(Relaxed), 0);
     }
+}
+
+#[test]
+fn tree_iterators_own_their_paths_in_the_tree_allocator() {
+    let a = Tracking::default();
+    let items: Vec<_> = (0..16_384u32).map(|k| (k, u64::from(k))).collect();
+    let mut map = BTreeMap::from_sorted_in(&items, &a).unwrap();
+    let nodes = map.allocated_node_bytes();
+    {
+        let mut range = map.range_mut(37..15_399);
+        let (_, first) = range.next().unwrap();
+        let (_, last) = range.next_back().unwrap();
+        assert!(a.live.load(Relaxed) > nodes);
+        for (key, value) in range.rev() {
+            *value += u64::from(key);
+        }
+        *first *= 2;
+        *last *= 2;
+    }
+    assert_eq!(a.live.load(Relaxed), nodes);
+    assert_eq!(map[&37], 74);
+    assert_eq!(map[&15_398], 30_796);
+    assert_eq!(map[&15_399], 15_399);
+    let mut it = map.into_iter();
+    assert!(a.live.load(Relaxed) > nodes);
+    for i in 0..3000 {
+        assert_eq!(it.next_back().unwrap().0, 16_383 - i);
+        assert_eq!(it.next().unwrap().0, i);
+    }
+    drop(it);
+    assert_eq!(a.live.load(Relaxed), 0);
+
+    let single = BTreeMap::build_in(&items[..8], &a);
+    let calls = a.calls.load(Relaxed);
+    assert!(single.into_keys().rev().eq((0..8).rev()));
+    assert_eq!(calls, a.calls.load(Relaxed));
+}
+
+#[test]
+fn cuckoo_matching_releases_scratch_on_success_and_exhaustion() {
+    use fairway::hash::cuckoo::{BuildOptions, Config, Placement, Table};
+    let keys: Vec<_> = (0..8192u32).map(|i| i.wrapping_mul(2654435761)).collect();
+    for (width, placement) in [
+        (1, Placement::LocalSearch),
+        (4, Placement::LocalSearch),
+        (1, Placement::HopcroftKarp),
+        (4, Placement::HopcroftKarp),
+        (1, Placement::MinCost),
+        (2, Placement::MinCost),
+        (4, Placement::MinCost),
+    ] {
+        let a = Tracking::default();
+        let epsilon = if width == 1 { 2.0 } else { 0.25 };
+        let config = Config::new(keys.len(), epsilon, width, 2, false).unwrap();
+        let options = BuildOptions {
+            placement,
+            ..Default::default()
+        };
+        let table = Table::build_in(config, &keys, options, &a).unwrap();
+        assert!(table.contains_all(&keys));
+        let resident = a.live.load(Relaxed);
+        assert!(a.peak.load(Relaxed) >= resident + std::mem::size_of_val(&keys[..]) * 2);
+        drop(table);
+        assert_eq!(a.live.load(Relaxed), 0);
+    }
+
+    let a = Tracking::default();
+    let config = Config::new(64, 0.0, 2, 2, true).unwrap();
+    let options = BuildOptions {
+        attempts: 2,
+        ..Default::default()
+    };
+    assert!(Table::build_in(config, &[7; 64], options, &a).is_none());
+    assert_eq!(a.live.load(Relaxed), 0);
+}
+
+#[test]
+fn packed_cuckoo_workers_release_scratch_before_returning() {
+    use fairway::hash::cuckoo2x2::{BuildError, Cuckoo2x2};
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let a = Tracking::default();
+    let keys: Vec<_> = (0..32_768u32).collect();
+    let table = Cuckoo2x2::build_in(&keys, &pool, &a).unwrap();
+    let resident = std::mem::size_of_val(table.entries());
+    assert_eq!(a.live.load(Relaxed), resident);
+    assert!(a.peak.load(Relaxed) > resident * 2);
+    assert!(table.contains_all(&keys));
+    drop(table);
+    assert!(matches!(
+        Cuckoo2x2::build_in(&[7, 7], &pool, &a),
+        Err(BuildError::DuplicateKey)
+    ));
+    assert_eq!(a.live.load(Relaxed), 0);
 }

@@ -72,8 +72,11 @@ impl<A: Allocator> Cuckoo2x2<A> {
         self.entries.allocator()
     }
 
-    /// Build the final table in `alloc` on the caller thread. Workers use their own scratch.
-    pub fn build_in(keys: &[u32], pool: &rayon::ThreadPool, alloc: A) -> Result<Self, BuildError> {
+    /// Use `alloc` for both the packed entries and each worker's placement scratch.
+    pub fn build_in(keys: &[u32], pool: &rayon::ThreadPool, alloc: A) -> Result<Self, BuildError>
+    where
+        A: Clone + Send,
+    {
         if keys.len() >= u32::MAX as usize {
             return Err(BuildError::TooLarge);
         }
@@ -85,7 +88,10 @@ impl<A: Allocator> Cuckoo2x2<A> {
             return Err(BuildError::TooLarge);
         }
 
-        let mut builders = vec![Builder::new(keys.len())];
+        let attempts = sizes.len() * reps;
+        let active = workers.min(attempts);
+        let mut builders = Vec::with_capacity_in(active, alloc.clone());
+        builders.push(Builder::new_in(keys.len(), alloc.clone()));
         let rng = AesCtrEngine::deterministic();
         let validate = WeakTwoMul::new(rng.word(0, 0) as u32);
         hash_for_build(validate, keys, &mut builders[0].hashes);
@@ -94,37 +100,34 @@ impl<A: Allocator> Cuckoo2x2<A> {
             return Err(BuildError::DuplicateKey);
         }
 
-        let configs: Vec<_> = sizes
-            .into_iter()
-            .flat_map(|size| core::iter::repeat_n(size, reps))
-            .collect();
-        // No worker beyond the largest configuration batch can own an
-        // attempt. The first builder already holds validation scratch.
-        builders.resize_with(workers.min(configs.len()), || Builder::new(keys.len()));
-        for (group, configs) in configs.chunks(workers).enumerate() {
+        builders.resize_with(active, || Builder::new_in(keys.len(), alloc.clone()));
+        // Candidates are ordered by size and then seed. Select the first
+        // success in this order regardless of worker completion order.
+        for start in (0..attempts).step_by(workers) {
+            let batch = &mut builders[..(attempts - start).min(workers)];
             for outer in 0..MAX_ATTEMPTS / reps {
                 let first = outer * reps;
-                let success: Vec<_> = pool.install(|| {
-                    builders[..configs.len()]
+                let winner = pool.install(|| {
+                    batch
                         .par_iter_mut()
-                        .zip(configs.par_iter())
                         .enumerate()
-                        .map(|(task, (builder, &size))| {
+                        .find_map_first(|(task, builder)| {
                             let hash = WeakTwoMul::new(rng.word((first + task) as u64, 0) as u32);
-                            builder.attempt(keys, size, hash)
+                            let size = sizes[(start + task) / reps];
+                            builder
+                                .attempt(keys, size, hash)
+                                .map(|(hash, mask)| (task, hash, mask))
                         })
-                        .collect()
                 });
-                if let Some(task) = success.iter().position(Option::is_some) {
-                    let (hash, mask) = success[task].expect("successful attempt");
-                    let builder = &mut builders[task];
+                if let Some((task, hash, mask)) = winner {
+                    let builder = &batch[task];
                     let primary = builder.choice.iter().filter(|&&slot| !slot).count() as u32;
                     return Ok(Self {
                         hash,
                         mask,
                         entries: builder.pack(mask, alloc),
                         stats: BuildStats {
-                            config_index: group * workers + task / reps,
+                            config_index: start + task / reps,
                             attempt_index: first + task % reps,
                             primary,
                             secondary: keys.len() as u32 - primary,
@@ -267,20 +270,20 @@ fn hash_build_packets<S: Simd>(s: S, hash: WeakTwoMul, keys: &[u32], out: &mut [
     hash.hash_into(src.remainder(), dst.into_remainder());
 }
 
-struct Builder {
-    hashes: Vec<u32>,
-    choice: Vec<bool>,
-    counts: Vec<u8>,
-    residents: Vec<[u32; 2]>,
+struct Builder<A: Allocator> {
+    hashes: Vec<u32, A>,
+    choice: Vec<bool, A>,
+    counts: Vec<u8, A>,
+    residents: Vec<[u32; 2], A>,
 }
 
-impl Builder {
-    fn new(num_keys: usize) -> Self {
+impl<A: Allocator + Clone> Builder<A> {
+    fn new_in(num_keys: usize, alloc: A) -> Self {
         Self {
-            hashes: vec![0; num_keys],
-            choice: vec![false; num_keys],
-            counts: Vec::new(),
-            residents: Vec::new(),
+            hashes: crate::filled_in(0, num_keys, alloc.clone()),
+            choice: crate::filled_in(false, num_keys, alloc.clone()),
+            counts: Vec::new_in(alloc.clone()),
+            residents: Vec::new_in(alloc),
         }
     }
 
@@ -291,8 +294,8 @@ impl Builder {
         hash: WeakTwoMul,
     ) -> Option<(WeakTwoMul, u32)> {
         let mask = (size - 1) as u32;
+        self.counts.clear();
         self.counts.resize(size, 0);
-        self.counts.fill(0);
         self.residents.resize(size, [u32::MAX; 2]);
         hash_for_build(hash, keys, &mut self.hashes);
         for i in 0..keys.len() {
@@ -306,7 +309,7 @@ impl Builder {
 
     // Materialize the public table only for the selected attempt. Packing is
     // independent of placement and does not affect which attempt wins.
-    fn pack<A: Allocator>(&self, mask: u32, alloc: A) -> Vec<u32, A> {
+    fn pack(&self, mask: u32, alloc: A) -> Vec<u32, A> {
         let mut entries = crate::filled_in(0, self.counts.len(), alloc);
         for (&h, &alternate) in self.hashes.iter().zip(&self.choice) {
             let b = buckets(h, mask)[usize::from(alternate)];

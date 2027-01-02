@@ -124,8 +124,7 @@ impl Table {
 }
 
 impl<A: Allocator> Table<A> {
-    /// Build a table whose slot storage uses `alloc`. Temporary matching buffers
-    /// use the global allocator. A borrowed allocator can be shared across attempts.
+    /// Use `alloc` for both the aligned slots and temporary matching storage.
     pub fn build_in(config: Config, keys: &[u32], options: BuildOptions, alloc: A) -> Option<Self>
     where
         A: Clone,
@@ -134,7 +133,7 @@ impl<A: Allocator> Table<A> {
             return None;
         }
         let rng = crate::random::AesCtrEngine::deterministic();
-        let mut candidates = Vec::with_capacity(keys.len());
+        let mut candidates = Vec::with_capacity_in(keys.len(), alloc.clone());
         for attempt in 0..options.attempts {
             let hashes = core::array::from_fn(|i| {
                 WeakTwoMul::new(rng.word(u64::from(attempt) * 2 + i as u64, 0) as u32)

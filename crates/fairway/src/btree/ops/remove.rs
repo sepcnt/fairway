@@ -1,6 +1,6 @@
 //! Erase and rebalance directly through owned children.
 use crate::btree::leaf::search::leaf_locate;
-use crate::btree::ops::descend::{Probe, Scalar, Vector, leaf_parent_mut};
+use crate::btree::ops::descend::{Probe, Vector, leaf_parent_mut};
 use crate::btree::{
     Branch, BranchWord, Children, Leaf, MAX_CHILDREN, MIN_CHILDREN, Root, Slots, TreeKey,
 };
@@ -259,9 +259,15 @@ impl<K: TreeKey, A: Allocator + Clone> Root<K, A> {
             level = level,
             simd => {
                 let local = s.vectorize(#[inline(always)] || self.erase_in_leaf(s, key));
-                local.unwrap_or_else(|()| self.erase_with(key, &Vector::<_, true>(s)))
+                local.unwrap_or_else(|()| self.erase_with(key, s))
             },
-            scalar => self.erase_with(key, &Scalar),
+            scalar => self.erase_at::<V, _>(
+                |branch| branch.rank(key),
+                |leaf| {
+                    let at = leaf.locate(key).ok()?;
+                    Some((at == 0, leaf.remove::<K, V>(at)))
+                },
+            ),
         )
     }
 
@@ -305,12 +311,25 @@ impl<K: TreeKey, A: Allocator + Clone> Root<K, A> {
         Ok(removed)
     }
 
-    fn erase_with<V: TreeValue>(&mut self, key: u64, probe: &impl Probe<K, V, A>) -> Option<V> {
+    // Structural edits and a single-leaf root can use the same packed
+    // column shift as a local edit unless the leaf needs rebasing.
+    fn erase_with<V: TreeValue, S: Simd>(&mut self, key: u64, s: S) -> Option<V> {
+        let probe = Vector::<_, true>(s);
         self.erase_at::<V, _>(
-            |branch| probe.rank(branch, key),
+            |branch| Probe::<K, V, A>::rank(&probe, branch, key),
             |leaf| {
-                let at = probe.locate(leaf, key).ok()?;
-                Some((at == 0, leaf.remove::<K, V>(at)))
+                s.vectorize(
+                    #[inline(always)]
+                    || {
+                        if size_of::<V>() != 0 && key > leaf.first_key() {
+                            return leaf
+                                .erase_packed::<K, V, S>(s, key)
+                                .map(|value| (false, value));
+                        }
+                        let at = leaf_locate::<K, V, _>(s, leaf, key).ok()?;
+                        Some((at == 0, leaf.remove::<K, V>(at)))
+                    },
+                )
             },
         )
     }

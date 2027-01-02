@@ -170,8 +170,9 @@ assert_eq!(&plane[0], &[127; 3]);
 | `Image::new_in`, `Image::with_vector_bytes_in`, `Image3::new_in` | Aligned planes and their padding |
 | `image::rgb24_in`, `Image3::to_rgb24_in` | Packed pixel output |
 | `iguana::compress_in`, `iguana::decompress_in`, `EncodeWorkspace::new_in` | Serial block output and codec scratch |
-| `Table::build_in`, `Cuckoo2x2::build_in` | Resident slots, including conversion to fingerprints; temporary matching and worker buffers use the global allocator |
-| `BTreeMap::new_in`, `BTreeSet::new_in`, `build_in`, `from_sorted_in` | Branches, leaves, bulk construction and merge buffers |
+| `Table::build_in` | Aligned slots, fingerprint conversion, candidate pairs and scratch for all three placement algorithms |
+| `Cuckoo2x2::build_in` | Packed entries, duplicate detection and per-worker placement buffers |
+| `BTreeMap::new_in`, `BTreeSet::new_in`, `build_in`, `from_sorted_in` | Branches, leaves, bulk construction, merge buffers and iterator paths |
 | `sort::Ips4o::new_in`, `with_leaf_size_in` | Splitters, stripe tails and counters, block permutation and bucket jobs |
 | `iguana::Workspace::new_in`, `ParallelEncoder::new_in`, `ParallelDecoder::new_in` | Worker scratch, chunk payloads, descriptors and commands |
 
@@ -202,10 +203,15 @@ its own allocator for future inserts; transferred nodes are freed through
 their original allocator. Converting to a standard collection allocates the
 destination in `Global`.
 
-Parallel workspaces need `A: Allocator + Clone + Send`; IPS4o also requires
-`Sync`. Thread creation, pool bookkeeping and the standard deques used by
-some tree iterators still use the global allocator. Reserving an Iguana
-workspace lets subsequent calls reuse the codec buffers.
+Mutable ranges and consuming iterators keep a path of pending branches in
+the tree allocator. Dropping an iterator early releases its path and any
+remaining owned nodes.
+
+`Table::build_in` requires `A: Allocator + Clone`. For `Cuckoo2x2::build_in`
+and parallel workspaces the allocator must also be `Send`; IPS4o additionally
+requires `Sync`. Pass `&alloc` to share a thread-safe allocator without copying
+it. Thread creation and pool bookkeeping still use the global allocator.
+Reserving an Iguana workspace lets subsequent calls reuse the codec buffers.
 
 Slice methods work on borrowed storage regardless of its allocator.
 Sorting methods such as `simd_sort_in` take an **order**, not an allocator;

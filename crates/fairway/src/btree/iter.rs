@@ -1,8 +1,11 @@
 //! Collection adapters. Packed keys are decoded by value, not borrowed.
-use super::{BTreeMap, BTreeSet, Child, Children, Iter, Leaf, Root, SetIter, TreeKey, TreeValue};
+use super::{
+    BTreeMap, BTreeSet, Branch, Children, Iter, Leaf, Root, SetIter, TreeKey, TreeValue,
+    paths::Paths,
+};
 use core::{fmt, iter::FusedIterator, marker::PhantomData};
 use std::alloc::Allocator;
-use std::collections::{BTreeMap as StdMap, BTreeSet as StdSet, VecDeque};
+use std::collections::{BTreeMap as StdMap, BTreeSet as StdSet};
 
 // std iterators already provide unique keys in order. Buffer once so the
 // leaf packer can look ahead to choose each column's encoding.
@@ -161,10 +164,15 @@ impl<'a, K: TreeKey, A: Allocator + Clone> IntoIterator for &'a BTreeSet<K, A> {
     }
 }
 
-/// Consuming traversal. Only the siblings on the two active paths need
-/// queue slots. Unvisited subtrees remain packed until reached.
+struct Frame<K: TreeKey, A: Allocator + Clone> {
+    branch: Box<Branch<K, A>, A>,
+    first: usize,
+}
+
+/// Consuming traversal. Retain just the branches on the two paths and
+/// detach one child at a time. Unvisited subtrees stay packed.
 pub struct IntoIter<K: TreeKey, V: TreeValue, A: Allocator + Clone = std::alloc::Global> {
-    nodes: VecDeque<Child<K, A>>,
+    nodes: Option<Paths<Frame<K, A>, A>>,
     // A partially consumed leaf stays at its end until the two walks meet.
     ends: [Option<Box<Leaf, A>>; 2],
     used: [usize; 2],
@@ -174,7 +182,7 @@ pub struct IntoIter<K: TreeKey, V: TreeValue, A: Allocator + Clone = std::alloc:
 impl<K: TreeKey, V: TreeValue, A: Allocator + Clone> Default for IntoIter<K, V, A> {
     fn default() -> Self {
         Self {
-            nodes: VecDeque::new(),
+            nodes: None,
             ends: [None, None],
             used: [0; 2],
             remaining: 0,
@@ -187,15 +195,22 @@ impl<K: TreeKey, V: TreeValue, A: Allocator + Clone> IntoIterator for BTreeMap<K
     type Item = (K, V);
     type IntoIter = IntoIter<K, V, A>;
     fn into_iter(self) -> Self::IntoIter {
-        let mut nodes = VecDeque::new();
-        match self.root {
-            Root::Empty => {}
-            Root::Leaf(leaf) => nodes.push_back(Child::Leaf(leaf)),
-            Root::Branch(node) => nodes.push_back(Child::Branch(node)),
-        }
+        let mut ends = [None, None];
+        let nodes = match self.root {
+            Root::Empty => None,
+            Root::Leaf(leaf) => {
+                ends[0] = Some(leaf);
+                None
+            }
+            Root::Branch(branch) => {
+                let mut front = Vec::new_in(self.alloc);
+                front.push(Frame { branch, first: 0 });
+                Some(Paths(front))
+            }
+        };
         IntoIter {
             nodes,
-            ends: [None, None],
+            ends,
             used: [0; 2],
             remaining: self.len,
             marker: PhantomData,
@@ -220,10 +235,9 @@ impl<K: TreeKey, V: TreeValue, A: Allocator + Clone> IntoIter<K, V, A> {
         if let Some(front) = &self.ends[0] {
             visit(front);
         }
-        for node in &self.nodes {
-            match node {
-                Child::Leaf(leaf) => visit(leaf),
-                Child::Branch(branch) => branch.visit_leaves(&mut visit),
+        if let Some(nodes) = &self.nodes {
+            for frame in nodes.iter() {
+                frame.branch.visit_leaves(&mut visit);
             }
         }
         if let Some(back) = &self.ends[1] {
@@ -234,34 +248,30 @@ impl<K: TreeKey, V: TreeValue, A: Allocator + Clone> IntoIter<K, V, A> {
 
     // Expand the next subtree only when the caller needs another leaf.
     fn open<const BACK: bool>(&mut self) -> Option<Box<Leaf, A>> {
-        loop {
-            let next = if BACK {
-                self.nodes.pop_back()
-            } else {
-                self.nodes.pop_front()
-            };
-            let mut node = match next {
-                Some(Child::Leaf(leaf)) => return Some(leaf),
-                Some(Child::Branch(node)) => node,
-                // The opposite end owns the only remaining leaf. Both
-                // offsets still apply to it, even if direction changes.
-                None => return self.ends[usize::from(!BACK)].take(),
-            };
-            let mut push = |child| {
-                if BACK {
-                    self.nodes.push_back(child)
-                } else {
-                    self.nodes.push_front(child)
+        if let Some(nodes) = &mut self.nodes {
+            while let Some(Frame { branch, first }) = nodes.edge::<BACK>() {
+                if *first == branch.len {
+                    nodes.discard::<BACK>();
+                    continue;
                 }
-            };
-            for j in 0..node.len {
-                let slot = if BACK { j } else { node.len - 1 - j };
-                match &mut node.children {
-                    Children::Branches(a) => push(Child::Branch(a[slot].take().unwrap())),
-                    Children::Leaves(a) => push(Child::Leaf(a[slot].take().unwrap())),
+                let slot = if BACK {
+                    branch.len -= 1;
+                    branch.len
+                } else {
+                    *first += 1;
+                    *first - 1
+                };
+                match &mut branch.children {
+                    Children::Leaves(slots) => return slots[slot].take(),
+                    Children::Branches(slots) => {
+                        let branch = slots[slot].take().unwrap();
+                        nodes.push::<BACK>(Frame { branch, first: 0 });
+                    }
                 }
             }
         }
+        // Both walks now share the last partially consumed leaf.
+        self.ends[usize::from(!BACK)].take()
     }
 
     #[inline(always)]

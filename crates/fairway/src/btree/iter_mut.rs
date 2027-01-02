@@ -1,6 +1,8 @@
 //! Mutable traversal by disjoint siblings. Only the two edge leaves
 //! can have been partially consumed.
-use super::{BTreeMap, Branch, Children, Leaf, Root, TreeKey, TreeValue, leaf::KeyColumn};
+use super::{
+    BTreeMap, Branch, Children, Leaf, Root, TreeKey, TreeValue, leaf::KeyColumn, paths::Paths,
+};
 use core::{
     fmt,
     iter::FusedIterator,
@@ -8,7 +10,6 @@ use core::{
     slice,
 };
 use std::alloc::Allocator;
-use std::collections::VecDeque;
 
 type Siblings<'a, T, A> = &'a mut [Option<Box<T, A>>];
 
@@ -30,15 +31,11 @@ fn take<'a, T, const BACK: bool, A: Allocator + Clone>(
 
 // Keep one slice per level rather than queuing a pointer for every sibling.
 fn open<'a, K: TreeKey, const BACK: bool, A: Allocator + Clone>(
-    pending: &mut VecDeque<Pending<'a, K, A>>,
+    pending: &mut Option<Paths<Pending<'a, K, A>, A>>,
 ) -> Option<&'a mut Leaf> {
+    let pending = pending.as_mut()?;
     loop {
-        let item = if BACK {
-            pending.back_mut()?
-        } else {
-            pending.front_mut()?
-        };
-        let next = match item {
+        let next = match pending.edge::<BACK>()? {
             Pending::Leaves(slots) => {
                 if let Some(leaf) = take::<_, BACK, _>(slots) {
                     return Some(leaf);
@@ -47,16 +44,10 @@ fn open<'a, K: TreeKey, const BACK: bool, A: Allocator + Clone>(
             }
             Pending::Branches(slots) => take::<_, BACK, _>(slots).map(Pending::children),
         };
-        if BACK {
-            if let Some(next) = next {
-                pending.push_back(next);
-            } else {
-                pending.pop_back();
-            }
-        } else if let Some(next) = next {
-            pending.push_front(next);
+        if let Some(next) = next {
+            pending.push::<BACK>(next);
         } else {
-            pending.pop_front();
+            pending.discard::<BACK>();
         }
     }
 }
@@ -69,10 +60,28 @@ impl<'a, K: TreeKey, A: Allocator + Clone> Pending<'a, K, A> {
         }
     }
 
+    // A fold can consume the remaining spans directly, without pushing
+    // a frame or checking the traversal direction at every leaf.
+    fn fold_leaves<B>(self, mut acc: B, f: &mut impl FnMut(B, &'a mut Leaf) -> B) -> B {
+        match self {
+            Self::Leaves(slots) => {
+                for leaf in slots.iter_mut().flatten() {
+                    acc = f(acc, leaf);
+                }
+            }
+            Self::Branches(slots) => {
+                for branch in slots.iter_mut().flatten() {
+                    acc = Self::children(branch).fold_leaves(acc, f);
+                }
+            }
+        }
+        acc
+    }
+
     // Descend only the boundary paths. A middle span can be traversed
     // later in either direction, without testing another key against bounds.
     fn cover(
-        queue: &mut VecDeque<Self>,
+        queue: &mut Vec<Self, A>,
         branch: &'a mut Branch<K, A>,
         lo: Option<u64>,
         hi: Option<u64>,
@@ -80,21 +89,22 @@ impl<'a, K: TreeKey, A: Allocator + Clone> Pending<'a, K, A> {
         let left = lo.map_or(0, |k| branch.rank(k));
         let right = hi.map_or(branch.len - 1, |k| branch.rank(k));
         match &mut branch.children {
-            Children::Leaves(slots) => queue.push_back(Self::Leaves(&mut slots[left..=right])),
+            Children::Leaves(slots) => queue.push(Self::Leaves(&mut slots[left..=right])),
             Children::Branches(slots) => {
                 let mut span = &mut slots[left..=right];
                 if left == right {
                     return Self::cover(queue, span[0].as_deref_mut().unwrap(), lo, hi);
                 }
-                if lo.is_some() {
-                    Self::cover(queue, take::<_, false, _>(&mut span).unwrap(), lo, None);
-                }
-                let last = hi.and_then(|_| take::<_, true, _>(&mut span));
-                if !span.is_empty() {
-                    queue.push_back(Self::Branches(span));
-                }
-                if let Some(last) = last {
+                // Stack order: leave the lowest keys on top.
+                let first = lo.and_then(|_| take::<_, false, _>(&mut span));
+                if let Some(last) = hi.and_then(|_| take::<_, true, _>(&mut span)) {
                     Self::cover(queue, last, None, hi);
+                }
+                if !span.is_empty() {
+                    queue.push(Self::Branches(span));
+                }
+                if let Some(first) = first {
+                    Self::cover(queue, first, lo, None);
                 }
             }
         }
@@ -162,7 +172,7 @@ pub struct IterMut<'a, K: TreeKey, V: TreeValue, A: Allocator + Clone = std::all
 
 /// A double-ended mutable view of the entries in a key range.
 pub struct RangeMut<'a, K: TreeKey, V: TreeValue, A: Allocator + Clone = std::alloc::Global> {
-    pending: VecDeque<Pending<'a, K, A>>,
+    pending: Option<Paths<Pending<'a, K, A>, A>>,
     front: Run<'a, V>,
     back: Run<'a, V>,
 }
@@ -170,7 +180,7 @@ pub struct RangeMut<'a, K: TreeKey, V: TreeValue, A: Allocator + Clone = std::al
 impl<K: TreeKey, V: TreeValue, A: Allocator + Clone> Default for RangeMut<'_, K, V, A> {
     fn default() -> Self {
         Self {
-            pending: VecDeque::new(),
+            pending: None,
             front: Run::empty(),
             back: Run::empty(),
         }
@@ -232,21 +242,25 @@ impl<K: TreeKey, V: TreeValue, A: Allocator + Clone> BTreeMap<K, V, A> {
         use Bound::Unbounded;
         let (lo, hi) = super::map::range_bounds(bounds);
         let (lo, hi) = (lo.map(TreeKey::storage), hi.map(TreeKey::storage));
-        let mut pending = VecDeque::new();
+        let mut pending = None;
         let mut front = Run::empty();
         let mut back = Run::empty();
         match (&mut self.root, lo, hi) {
             (Root::Empty, _, _) => {}
             (Root::Leaf(leaf), lo, hi) => front = Run::new::<K>(leaf, lo, hi),
             (Root::Branch(branch), Unbounded, Unbounded) => {
-                pending.push_back(Pending::children(branch));
+                let mut frames = Vec::new_in(self.alloc.clone());
+                frames.push(Pending::children(branch));
+                pending = Some(Paths(frames));
             }
             (Root::Branch(branch), lo, hi) => {
                 let key = |b| match b {
                     Bound::Included(k) | Bound::Excluded(k) => Some(k),
                     Unbounded => None,
                 };
-                Pending::cover(&mut pending, branch, key(lo), key(hi));
+                let mut frames = Vec::new_in(self.alloc.clone());
+                Pending::cover(&mut frames, branch, key(lo), key(hi));
+                pending = Some(Paths(frames));
                 let first = open::<K, false, _>(&mut pending).unwrap();
                 if let Some(last) = open::<K, true, _>(&mut pending) {
                     front = Run::new::<K>(first, lo, Unbounded);
@@ -276,15 +290,19 @@ impl<'a, K: TreeKey, V: TreeValue, A: Allocator + Clone> IntoIterator
 
 impl<'a, K: TreeKey, V: TreeValue, A: Allocator + Clone> RangeMut<'a, K, V, A> {
     #[inline(always)]
-    fn fold_runs<B>(mut self, init: B, mut visit: impl FnMut(B, usize, Run<'a, V>) -> B) -> B {
+    fn fold_runs<B>(self, init: B, mut visit: impl FnMut(B, usize, Run<'a, V>) -> B) -> B {
         // Only the edge runs can have consumed a prefix.
         let mut acc = visit(init, self.front.end - self.front.values.len(), self.front);
-        while let Some(leaf) = open::<K, false, _>(&mut self.pending) {
-            acc = visit(
-                acc,
-                0,
-                Run::new::<K>(leaf, Bound::Unbounded, Bound::Unbounded),
-            );
+        if let Some(Paths(frames)) = self.pending {
+            for span in frames.into_iter().rev() {
+                acc = span.fold_leaves(acc, &mut |acc, leaf| {
+                    visit(
+                        acc,
+                        0,
+                        Run::new::<K>(leaf, Bound::Unbounded, Bound::Unbounded),
+                    )
+                });
+            }
         }
         visit(acc, self.back.end - self.back.values.len(), self.back)
     }
@@ -293,21 +311,20 @@ impl<'a, K: TreeKey, V: TreeValue, A: Allocator + Clone> RangeMut<'a, K, V, A> {
     fn pop<const BACK: bool, T>(
         &mut self,
         claim: impl FnOnce(usize),
-        mut next: impl FnMut(&mut Run<'a, V>) -> Option<T>,
+        next: impl FnOnce(&mut Run<'a, V>) -> Option<T>,
     ) -> Option<T> {
         let (here, other) = if BACK {
             (&mut self.back, &mut self.front)
         } else {
             (&mut self.front, &mut self.back)
         };
-        if let Some(item) = next(here) {
-            return Some(item);
+        if here.values.len() == 0 {
+            let Some(leaf) = open::<K, BACK, _>(&mut self.pending) else {
+                return next(other);
+            };
+            claim(leaf.len());
+            *here = Run::new::<K>(leaf, Bound::Unbounded, Bound::Unbounded);
         }
-        let Some(leaf) = open::<K, BACK, _>(&mut self.pending) else {
-            return next(other);
-        };
-        claim(leaf.len());
-        *here = Run::new::<K>(leaf, Bound::Unbounded, Bound::Unbounded);
         next(here)
     }
 }
@@ -337,7 +354,7 @@ impl<'a, K: TreeKey, V: TreeValue, A: Allocator + Clone> IterMut<'a, K, V, A> {
     #[inline(always)]
     fn pop<const BACK: bool, T>(
         &mut self,
-        next: impl FnMut(&mut Run<'a, V>) -> Option<T>,
+        next: impl FnOnce(&mut Run<'a, V>) -> Option<T>,
     ) -> Option<T> {
         self.inner.pop::<BACK, T>(|n| self.middle -= n, next)
     }
@@ -420,7 +437,7 @@ impl<K: TreeKey, V: TreeValue, A: Allocator + Clone> RangeMut<'_, K, V, A> {
         let mut visit = |leaf: &Leaf| {
             list.entries((0..leaf.len()).map(|i| project(leaf.entry(i))));
         };
-        for group in &self.pending {
+        for group in self.pending.iter().flat_map(Paths::iter) {
             match group {
                 Pending::Leaves(slots) => slots.iter().flatten().for_each(|leaf| visit(leaf)),
                 Pending::Branches(slots) => slots

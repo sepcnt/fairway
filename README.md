@@ -69,9 +69,9 @@ sorter.sort_unstable(&mut ids);
 assert_eq!(ids, [3, 5, 8]);
 ```
 
-Packed trees allocate leaves and branches in the chosen allocator. IPS4o
-and Iguana use it for parallel scratch. Thread pools, some iterator queues
-and temporary Cuckoo matching buffers still use the global allocator.
+Packed trees use the chosen allocator for nodes and iterator paths. Cuckoo
+tables use it for matching scratch and resident slots. IPS4o and Iguana
+use it for parallel buffers. Thread pools manage their own allocations.
 See the [allocation table](crates/fairway/GUIDE.md#choosing-an-allocator)
 for the full scope.
 
