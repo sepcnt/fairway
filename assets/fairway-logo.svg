@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1122 370" role="img" aria-labelledby="title desc">
+  <title id="title">Fairway</title>
+  <desc id="desc">Fairy wings and an enchanted trail across SIMD tiles, with the Fairway wordmark.</desc>
+  <defs>
+    <linearGradient id="wing" x1="56" y1="54" x2="198" y2="111" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#60B6A3"/><stop offset=".48" stop-color="#679DBB"/><stop offset="1" stop-color="#8170DB"/>
+    </linearGradient>
+    <linearGradient id="top" x1="185" y1="181" x2="346" y2="144" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7798CF"/><stop offset="1" stop-color="#A7A0EF"/>
+    </linearGradient>
+    <linearGradient id="middle" x1="73" y1="232" x2="337" y2="198" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#39869D"/><stop offset=".53" stop-color="#5F84C1"/><stop offset="1" stop-color="#9487E9"/>
+    </linearGradient>
+    <linearGradient id="bottom" x1="12" y1="318" x2="326" y2="247" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0B4D6A"/><stop offset=".48" stop-color="#24618F"/><stop offset="1" stop-color="#7566D7"/>
+    </linearGradient>
+    <linearGradient id="trail" x1="205" y1="181" x2="264" y2="123" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#839DD0"/><stop offset=".26" stop-color="#839DD0"/><stop offset=".76" stop-color="#D9A842"/>
+    </linearGradient>
+  </defs>
+  <g id="fairytile">
+    <g id="wings" fill="url(#wing)">
+      <path d="M57 21C121 31 186 76 199 149C170 99 133 65 81 48C88 103 123 126 183 152C107 135 62 107 57 21Z"/>
+      <path d="M46 177C63 148 91 133 128 135C148 136 167 143 183 152C139 140 100 140 72 167C96 173 119 178 140 173C114 185 82 181 46 177Z"/>
+    </g>
+    <g id="tiles">
+      <path id="upper-tiles" fill="url(#top)" d="M247 144H289L275 181H262C258 169 247 164 235 159ZM297 144H346L339 181H283Z"/>
+      <path id="middle-tiles" fill="url(#middle)" d="M111 189H172L143 239H73ZM181 189H243C237 213 197 224 160 239H152ZM262 189H272L251 239H220C242 225 257 208 262 189ZM280 189H337L328 239H260Z"/>
+      <path id="lower-tiles" fill="url(#bottom)" d="M65 247H136L130 257C108 273 91 296 78 318H12ZM204 247H247L219 318H132C148 285 178 260 204 247ZM256 247H326L315 318H230Z"/>
+      <path id="enchanted-trail" fill="url(#trail)" d="M186 181L200 156C222 139 270 119 306 93C281 120 236 146 214 163C230 166 241 173 243 181Z"/>
+    </g>
+    <g id="sparks" fill="#D9A842">
+      <path d="M320 47C324 67 330 73 349 77C330 81 324 87 320 107C316 87 310 81 291 77C310 73 316 67 320 47Z"/>
+      <path d="M279 68Q281 73 286 75Q281 77 279 82Q277 77 272 75Q277 73 279 68Z"/>
+      <path d="M259 90Q261 96 267 98Q261 100 259 106Q257 100 251 98Q257 96 259 90Z"/>
+    </g>
+  </g>
+  <g id="wordmark" fill="#043851" aria-label="fairway" fill-rule="evenodd">
+    <path id="f" d="M394 180V179C394 150 412 132 440 132C449 132 457 134 464 137L457 159C452 157 447 156 441 156C429 156 423 164 423 180H453V205H423V298H394V205H374V180Z"/>
+    <path id="a" d="M463 192C476 182 491 178 508 178C542 178 562 195 562 225V298H533V284C524 295 512 301 495 301C470 301 453 286 453 265C453 236 482 221 532 224V223C532 209 523 202 506 202C494 202 484 206 476 212ZM532 245C502 243 482 249 482 263C482 272 490 278 503 278C520 278 532 267 532 253Z"/>
+    <path id="i" d="M580 180H610V298H580Z"/>
+    <circle id="i-dot" cx="595" cy="152" r="18"/>
+    <path id="r" d="M626 180H655V198C664 184 678 177 694 179V207C674 204 656 217 656 241V298H626Z"/>
+    <path id="w" d="M699 180H730L754 253L778 180H802L825 253L850 180H880L839 298H814L790 226L765 298H739Z"/>
+    <path id="a2" transform="translate(422)" d="M463 192C476 182 491 178 508 178C542 178 562 195 562 225V298H533V284C524 295 512 301 495 301C470 301 453 286 453 265C453 236 482 221 532 224V223C532 209 523 202 506 202C494 202 484 206 476 212ZM532 245C502 243 482 249 482 263C482 272 490 278 503 278C520 278 532 267 532 253Z"/>
+    <path id="y" d="M987 180H1018L1049 256L1079 180H1110L1055 316C1045 342 1032 351 1011 351C1004 351 997 350 992 347L1001 323C1017 329 1024 321 1029 307L1034 293Z"/>
+  </g>
+</svg>

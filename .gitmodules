@@ -1,0 +1,3 @@
+[submodule "upstream/highway"]
+	path = upstream/highway
+	url = https://github.com/google/highway.git

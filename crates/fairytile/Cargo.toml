@@ -1,0 +1,17 @@
+[package]
+name = "fairytile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+bench-force-avx2 = ["internal-force-avx2"]
+internal-force-avx2 = []
+
+[dependencies]
+fairway-simd.workspace = true
+fairytile-schedule.workspace = true
+fairytile-macros.workspace = true
+fearless_simd.workspace = true

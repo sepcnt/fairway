@@ -1,0 +1,68 @@
+name: Full Criterion sweep
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ci]
+    paths-ignore: [README.md, "assets/**"]
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.isa }} / ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        isa: [AVX2, NEON]
+        suite: [core, math, examples, cuckoo, image, btree, sort]
+    runs-on: ${{ matrix.isa == 'NEON' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Run all registered cases in the shard
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          bash .github/criterion/sweep.sh ${{ matrix.isa }} ${{ matrix.suite }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench-${{ matrix.isa }}-${{ matrix.suite }}
+          path: ${{ runner.temp }}/bench-${{ matrix.isa }}-${{ matrix.suite }}/report
+      - name: Measure native IPS4o scaling
+        if: matrix.suite == 'sort'
+        run: bash .github/criterion/ips4o.sh ${{ matrix.isa }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.suite == 'sort'
+        with:
+          name: ips4o-${{ matrix.isa }}
+          path: ${{ runner.temp }}/ips4o-${{ matrix.isa }}
+
+  comparison:
+    name: Highway comparison
+    needs: bench
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-*
+          path: reports
+      - name: Plot the paired timings
+        run: |
+          python3 .github/criterion/chart.py reports highway-comparison.svg NEON AVX2 \
+            --source "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: chart
+        with:
+          path: highway-comparison.svg
+          archive: false
+      - name: Link the chart in the run summary
+        run: echo '[Open comparison (SVG)](${{ steps.chart.outputs.artifact-url }})' >> "$GITHUB_STEP_SUMMARY"

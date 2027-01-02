@@ -1,0 +1,238 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1352 438" width="1352" height="438" role="img" aria-labelledby="title desc">
+  <title id="title">Fairway vs. Highway — 16,090 paired Criterion cases</title>
+  <desc id="desc">Each dot shows the median of 100 × (1 − Fairway time / Highway time). Bars span the 25th to 75th percentiles. The dashed line marks equal time. Negative values favor Highway. Fairway dd5d573  ·  Highway fd647c28.</desc>
+  <metadata>GitHub Actions run https://github.com/sepcnt/fairway/actions/runs/53308109970 (NEON, AVX2); Intel Xeon Gold 6530 (AVX2 Intel, AVX3 SPR), same Criterion sweep; Intel BTree measured before the independent Iguana inlining adjustment.</metadata>
+  <style>
+    .bg { fill: #fff }
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+      font-size: 20px;
+      font-variant-numeric: lining-nums tabular-nums;
+      letter-spacing: -.05px;
+      fill: #192631;
+    }
+    .header { font-size: 22px; font-weight: 600; letter-spacing: -.35px }
+    .suite { font-weight: 450 }
+    .value { font-size: 23px; font-weight: 500; letter-spacing: -.15px; text-anchor: end }
+    .unit { font-size: 18px; font-weight: 400; fill: #415567 }
+    .note { font-size: 17px; fill: #63707c; letter-spacing: 0 }
+    .rule { stroke: #dee4e9 }
+    .zero { stroke: #c8d1da; stroke-dasharray: 3 4 }
+    .band { stroke: #b7dbf2; stroke-width: 8; stroke-linecap: round }
+    .dot { fill: #096fb8; stroke: #fff; stroke-width: 2.25 }
+    .slower .band { stroke: #f3d5ba }
+    .slower .dot { fill: #b8571c }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117 }
+      text { fill: #eef2f7 }
+      .unit { fill: #c0cad4 }
+      .note { fill: #a5b0bc }
+      .rule { stroke: #303946 }
+      .zero { stroke: #485767 }
+      .band { stroke: #385f79 }
+      .dot { fill: #65c0ff; stroke: #0d1117 }
+      .slower .band { stroke: #795439 }
+      .slower .dot { fill: #ffb66f }
+    }
+  </style>
+  <rect class="bg" width="100%" height="100%"/>
+  <text class="header" x="14" y="39"><tspan class="unit">vs.</tspan> Highway</text>
+  <path class="rule" d="M14 58.5H1338"/>
+  <text class="suite" x="14" y="92">Core</text>
+  <text class="suite" x="14" y="138">Math</text>
+  <text class="suite" x="14" y="184">Examples</text>
+  <text class="suite" x="14" y="230">Image</text>
+  <text class="suite" x="14" y="276">Cuckoo</text>
+  <text class="suite" x="14" y="322">BTree</text>
+  <text class="suite" x="14" y="368">Sort</text>
+  <g transform="translate(170 0)">
+    <text class="header" y="39">NEON</text>
+    <text class="note" x="256" y="39" text-anchor="end">4,092 cases</text>
+    <path class="zero" d="M30.75 59V384"/>
+    <g transform="translate(0 85)">
+      <title>Core · NEON: 149 cases, median +10.8%, middle 50% from +1.3% to +26.1%</title>
+      <path class="band" d="M32.83 0H71.36"/>
+      <circle class="dot" cx="47.55" r="6.4"/>
+      <text class="value" x="256" y="7">+10.8<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 131)">
+      <title>Math · NEON: 38 cases, median +8.5%, middle 50% from −12.5% to +20.4%</title>
+      <path class="band" d="M11.27 0H62.43"/>
+      <circle class="dot" cx="43.92" r="6.4"/>
+      <text class="value" x="256" y="7">+8.5<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 177)">
+      <title>Examples · NEON: 18 cases, median +3.2%, middle 50% from −0.5% to +28.4%</title>
+      <path class="band" d="M30.02 0H74.91"/>
+      <circle class="dot" cx="35.8" r="6.4"/>
+      <text class="value" x="256" y="7">+3.2<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 223)">
+      <title>Image · NEON: 11 cases, median +38.6%, middle 50% from +7.3% to +79.3%</title>
+      <path class="band" d="M42.09 0H154.18"/>
+      <circle class="dot" cx="90.86" r="6.4"/>
+      <text class="value" x="256" y="7">+38.6<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 269)">
+      <title>Cuckoo · NEON: 64 cases, median +9.4%, middle 50% from −14.8% to +28.9%</title>
+      <path class="band" d="M7.78 0H75.75"/>
+      <circle class="dot" cx="45.36" r="6.4"/>
+      <text class="value" x="256" y="7">+9.4<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 315)">
+      <title>BTree · NEON: 468 cases, median +33.2%, middle 50% from +17.2% to +49.3%</title>
+      <path class="band" d="M57.58 0H107.37"/>
+      <circle class="dot" cx="82.38" r="6.4"/>
+      <text class="value" x="256" y="7">+33.2<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 361)">
+      <title>Sort · NEON: 3,344 cases, median +38.0%, middle 50% from +0.9% to +63.0%</title>
+      <path class="band" d="M32.16 0H128.8"/>
+      <circle class="dot" cx="89.83" r="6.4"/>
+      <text class="value" x="256" y="7">+38.0<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+  </g>
+  <g transform="translate(474 0)">
+    <text class="header" y="39">AVX2 · CI</text>
+    <text class="note" x="256" y="39" text-anchor="end">3,888 cases</text>
+    <path class="zero" d="M30.75 59V384"/>
+    <g transform="translate(0 85)">
+      <title>Core · AVX2 · CI: 149 cases, median +12.5%, middle 50% from +0.6% to +44.7%</title>
+      <path class="band" d="M31.76 0H100.24"/>
+      <circle class="dot" cx="50.26" r="6.4"/>
+      <text class="value" x="256" y="7">+12.5<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 131)">
+      <title>Math · AVX2 · CI: 112 cases, median +19.0%, middle 50% from +8.7% to +25.7%</title>
+      <path class="band" d="M44.23 0H70.8"/>
+      <circle class="dot" cx="60.35" r="6.4"/>
+      <text class="value" x="256" y="7">+19.0<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 177)">
+      <title>Examples · AVX2 · CI: 18 cases, median 0.0%, middle 50% from −2.4% to +7.1%</title>
+      <path class="band" d="M27.03 0H41.73"/>
+      <circle class="dot" cx="30.76" r="6.4"/>
+      <text class="value" x="256" y="7">0.0<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 223)">
+      <title>Image · AVX2 · CI: 11 cases, median +56.1%, middle 50% from +41.8% to +80.6%</title>
+      <path class="band" d="M95.84 0H156.22"/>
+      <circle class="dot" cx="117.97" r="6.4"/>
+      <text class="value" x="256" y="7">+56.1<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 269)">
+      <title>Cuckoo · AVX2 · CI: 64 cases, median +19.6%, middle 50% from +4.1% to +24.8%</title>
+      <path class="band" d="M37.15 0H69.33"/>
+      <circle class="dot" cx="61.19" r="6.4"/>
+      <text class="value" x="256" y="7">+19.6<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 315)">
+      <title>BTree · AVX2 · CI: 468 cases, median +20.6%, middle 50% from +6.8% to +45.9%</title>
+      <path class="band" d="M41.33 0H102.22"/>
+      <circle class="dot" cx="62.86" r="6.4"/>
+      <text class="value" x="256" y="7">+20.6<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 361)">
+      <title>Sort · AVX2 · CI: 3,066 cases, median +29.4%, middle 50% from +13.5% to +44.6%</title>
+      <path class="band" d="M51.76 0H100.06"/>
+      <circle class="dot" cx="76.43" r="6.4"/>
+      <text class="value" x="256" y="7">+29.4<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+  </g>
+  <g transform="translate(778 0)">
+    <text class="header" y="39">AVX2 · Intel</text>
+    <text class="note" x="256" y="39" text-anchor="end">3,888 cases</text>
+    <path class="zero" d="M30.75 59V384"/>
+    <g transform="translate(0 85)">
+      <title>Core · AVX2 · Intel: 149 cases, median +11.4%, middle 50% from +0.4% to +44.0%</title>
+      <path class="band" d="M31.33 0H99.13"/>
+      <circle class="dot" cx="48.43" r="6.4"/>
+      <text class="value" x="256" y="7">+11.4<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 131)">
+      <title>Math · AVX2 · Intel: 112 cases, median +11.8%, middle 50% from +2.6% to +20.7%</title>
+      <path class="band" d="M34.72 0H62.95"/>
+      <circle class="dot" cx="49.04" r="6.4"/>
+      <text class="value" x="256" y="7">+11.8<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 177)">
+      <title>Examples · AVX2 · Intel: 18 cases, median +2.9%, middle 50% from −1.2% to +5.8%</title>
+      <path class="band" d="M28.89 0H39.81"/>
+      <circle class="dot" cx="35.24" r="6.4"/>
+      <text class="value" x="256" y="7">+2.9<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 223)">
+      <title>Image · AVX2 · Intel: 11 cases, median +49.6%, middle 50% from +29.6% to +79.5%</title>
+      <path class="band" d="M76.79 0H154.39"/>
+      <circle class="dot" cx="107.87" r="6.4"/>
+      <text class="value" x="256" y="7">+49.6<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 269)">
+      <title>Cuckoo · AVX2 · Intel: 64 cases, median +19.7%, middle 50% from +12.5% to +27.2%</title>
+      <path class="band" d="M50.13 0H73.13"/>
+      <circle class="dot" cx="61.41" r="6.4"/>
+      <text class="value" x="256" y="7">+19.7<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 315)">
+      <title>BTree · AVX2 · Intel: 468 cases, median +26.3%, middle 50% from +9.6% to +46.9%</title>
+      <path class="band" d="M45.69 0H103.74"/>
+      <circle class="dot" cx="71.66" r="6.4"/>
+      <text class="value" x="256" y="7">+26.3<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 361)">
+      <title>Sort · AVX2 · Intel: 3,066 cases, median +28.3%, middle 50% from +13.4% to +44.5%</title>
+      <path class="band" d="M51.65 0H99.97"/>
+      <circle class="dot" cx="74.73" r="6.4"/>
+      <text class="value" x="256" y="7">+28.3<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+  </g>
+  <g transform="translate(1082 0)">
+    <text class="header" y="39">AVX3 SPR</text>
+    <text class="note" x="256" y="39" text-anchor="end">4,222 cases</text>
+    <path class="zero" d="M30.75 59V384"/>
+    <g class="slower" transform="translate(0 85)">
+      <title>Core · AVX3 SPR: 149 cases, median −3.0%, middle 50% from −10.7% to +2.6%</title>
+      <path class="band" d="M14.05 0H34.86"/>
+      <circle class="dot" cx="26.14" r="6.4"/>
+      <text class="value" x="256" y="7">−3.0<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g class="slower" transform="translate(0 131)">
+      <title>Math · AVX3 SPR: 168 cases, median 0.0%, middle 50% from −7.7% to +7.5%</title>
+      <path class="band" d="M18.8 0H42.39"/>
+      <circle class="dot" cx="30.7" r="6.4"/>
+      <text class="value" x="256" y="7">0.0<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g class="slower" transform="translate(0 177)">
+      <title>Examples · AVX3 SPR: 18 cases, median −0.1%, middle 50% from −2.2% to +4.7%</title>
+      <path class="band" d="M27.38 0H37.99"/>
+      <circle class="dot" cx="30.54" r="6.4"/>
+      <text class="value" x="256" y="7">−0.1<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 223)">
+      <title>Image · AVX3 SPR: 11 cases, median +26.6%, middle 50% from +7.4% to +67.7%</title>
+      <path class="band" d="M42.19 0H136.09"/>
+      <circle class="dot" cx="72.12" r="6.4"/>
+      <text class="value" x="256" y="7">+26.6<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 269)">
+      <title>Cuckoo · AVX3 SPR: 64 cases, median +17.1%, middle 50% from +12.7% to +21.5%</title>
+      <path class="band" d="M50.44 0H64.22"/>
+      <circle class="dot" cx="57.4" r="6.4"/>
+      <text class="value" x="256" y="7">+17.1<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 315)">
+      <title>BTree · AVX3 SPR: 468 cases, median +16.4%, middle 50% from +3.3% to +29.5%</title>
+      <path class="band" d="M35.83 0H76.63"/>
+      <circle class="dot" cx="56.24" r="6.4"/>
+      <text class="value" x="256" y="7">+16.4<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+    <g transform="translate(0 361)">
+      <title>Sort · AVX3 SPR: 3,344 cases, median +9.6%, middle 50% from +0.8% to +30.2%</title>
+      <path class="band" d="M32.04 0H77.79"/>
+      <circle class="dot" cx="45.67" r="6.4"/>
+      <text class="value" x="256" y="7">+9.6<tspan class="unit" dx="1.3">%</tspan></text>
+    </g>
+  </g>
+  <text class="note" x="14" y="418">Dots show median time saved. Bars span the middle 50%.</text>
+  <text class="note" x="1338" y="418" text-anchor="end">Negative values favor Highway.</text>
+</svg>
